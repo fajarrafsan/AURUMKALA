@@ -1,0 +1,12 @@
+target/
+.m2/
+data/
+.env
+*.log
+.idea/
+.vscode/
+.classpath
+.factorypath
+.project
+.settings/
+node_modules/

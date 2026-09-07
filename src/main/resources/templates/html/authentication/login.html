@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="id" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#0b1f3a">
+    <title>Masuk Admin | AURUMKALA</title>
+    <link rel="stylesheet" href="/css/login.css">
+</head>
+<body>
+    <main class="login-shell">
+        <section class="login-card" aria-labelledby="loginTitle">
+            <div class="brand-mark" aria-hidden="true">AK</div>
+            <p class="eyebrow">AURUMKALA</p>
+            <h1 id="loginTitle">Masuk ke dashboard</h1>
+            <p class="intro">Kelola sinkronisasi dan riwayat harga resmi Antam serta UBS.</p>
+
+            <div class="message error" role="alert" th:if="${param.error}">
+                Nama pengguna atau kata sandi tidak sesuai.
+            </div>
+            <div class="message error" role="alert" th:if="${param.forbidden}">
+                Akun ini tidak memiliki akses admin.
+            </div>
+            <div class="message success" role="status" th:if="${param.logout}">
+                Anda sudah keluar dengan aman.
+            </div>
+
+            <form th:action="@{/auth/login}" method="post">
+                <label for="username">Nama pengguna</label>
+                <input id="username" name="username" type="text" autocomplete="username" required autofocus>
+
+                <label for="password">Kata sandi</label>
+                <input id="password" name="password" type="password" autocomplete="current-password" required>
+
+                <button type="submit">Masuk</button>
+            </form>
+
+            <div class="public-links">
+                <a href="/gold-price">Lihat API publik</a>
+                <a href="/swagger-ui/index.html">Dokumentasi API</a>
+            </div>
+        </section>
+    </main>
+</body>
+</html>
