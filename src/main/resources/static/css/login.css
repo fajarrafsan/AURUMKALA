@@ -1,133 +1,270 @@
-:root {
-    color-scheme: light;
-    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    color: #142236;
-    background: #eef3f8;
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
 }
 
-* { box-sizing: border-box; }
+:root {
+    --navy-950: #061121;
+    --navy-900: #0b1f3a;
+    --navy-800: #133159;
+    --gold-500: #c99a2e;
+    --gold-400: #e2be5d;
+    --gold-soft: rgba(201, 154, 46, 0.18);
+    --surface: #ffffff;
+    --surface-muted: #f8fafc;
+    --border: #dce4ee;
+    --text-main: #0f172a;
+    --text-muted: #526277;
+    --error-bg: #fef2f2;
+    --error-border: #fecaca;
+    --error-text: #991b1b;
+    --success-bg: #ecfdf5;
+    --success-border: #a7f3d0;
+    --success-text: #065f46;
+}
+
+html,
+body {
+    margin: 0;
+    padding: 0;
+    min-height: 100%;
+}
 
 body {
-    min-width: 320px;
-    min-height: 100vh;
-    margin: 0;
-    background:
-        radial-gradient(circle at 15% 10%, rgba(245, 158, 11, .13), transparent 34rem),
-        linear-gradient(145deg, #f8fafc, #e8eef6);
+    font-family: "Plus Jakarta Sans", "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+    color: var(--text-main);
+    background-color: var(--navy-950);
+    background-image:
+        radial-gradient(circle at 15% 15%, rgba(226, 190, 93, 0.16), transparent 42%),
+        radial-gradient(circle at 85% 85%, rgba(37, 99, 235, 0.16), transparent 45%),
+        linear-gradient(145deg, #050e1c 0%, #0b1f3a 55%, #102a4e 100%);
+    -webkit-font-smoothing: antialiased;
 }
 
 .login-shell {
+    min-height: 100svh;
     display: grid;
-    min-height: 100vh;
     place-items: center;
-    padding: 28px 18px;
+    padding: 24px 16px;
+    background-image:
+        linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+    background-size: 44px 44px;
 }
 
 .login-card {
-    width: min(100%, 430px);
-    border: 1px solid #d9e2ec;
-    border-radius: 22px;
-    padding: 36px;
-    background: rgba(255, 255, 255, .96);
-    box-shadow: 0 24px 70px rgba(15, 36, 62, .12);
+    position: relative;
+    width: 100%;
+    max-width: 420px;
+    padding: 36px 32px 30px;
+    background: var(--surface);
+    border-radius: 20px;
+    border: 1px solid rgba(255, 255, 255, 0.75);
+    box-shadow:
+        0 25px 60px rgba(3, 10, 22, 0.5),
+        0 6px 18px rgba(3, 10, 22, 0.22);
+    overflow: hidden;
+    animation: cardEnter 0.4s ease-out both;
 }
 
-.brand-mark {
-    display: grid;
-    width: 50px;
-    height: 50px;
-    place-items: center;
-    border-radius: 14px;
-    background: #0b294b;
-    color: #fbbf24;
-    font-weight: 900;
-    letter-spacing: -.03em;
+/* Aksen garis emas di bagian atas kartu */
+.login-card::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 4px;
+    background: linear-gradient(90deg, var(--navy-900) 0%, var(--gold-400) 50%, var(--navy-900) 100%);
 }
 
-.eyebrow {
-    margin: 24px 0 7px;
-    color: #b87408;
-    font-size: 12px;
+.brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 0 0 24px;
+    font-size: 1.05rem;
     font-weight: 800;
-    letter-spacing: .12em;
-    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: #0f1b2d;
 }
 
-h1 {
-    margin: 0;
-    color: #102a48;
-    font-size: clamp(27px, 7vw, 36px);
-    letter-spacing: -.04em;
+.login-card h1 {
+    margin: 0 0 8px;
+    font-size: 1.55rem;
+    font-weight: 700;
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+    color: var(--navy-900);
 }
 
 .intro {
-    margin: 12px 0 26px;
-    color: #64748b;
-    line-height: 1.6;
+    margin: 0 0 24px;
+    font-size: 0.92rem;
+    line-height: 1.55;
+    color: var(--text-muted);
 }
 
-label {
-    display: block;
-    margin: 17px 0 7px;
-    font-size: 13px;
-    font-weight: 750;
-}
-
-input {
-    width: 100%;
-    min-height: 48px;
-    border: 1px solid #cbd5e1;
-    border-radius: 11px;
-    padding: 0 14px;
-    background: #fff;
-    color: #102a48;
-    font: inherit;
-}
-
-input:focus-visible {
-    border-color: #2563eb;
-    outline: 3px solid rgba(37, 99, 235, .16);
-}
-
-button {
-    width: 100%;
-    min-height: 49px;
-    margin-top: 24px;
-    border: 0;
-    border-radius: 11px;
-    background: #123c68;
-    color: #fff;
-    cursor: pointer;
-    font: inherit;
-    font-weight: 800;
-}
-
-button:hover { background: #0b2f57; }
-button:focus-visible { outline: 3px solid rgba(37, 99, 235, .3); outline-offset: 2px; }
-
+/* Pesan error & logout */
 .message {
-    margin: 0 0 18px;
+    padding: 12px 14px;
+    margin-bottom: 18px;
     border-radius: 10px;
-    padding: 11px 13px;
-    font-size: 13px;
+    font-size: 0.875rem;
+    font-weight: 500;
     line-height: 1.45;
+    border: 1px solid transparent;
+    border-left-width: 4px;
 }
 
-.message.error { background: #fff1f2; color: #9f1239; }
-.message.success { background: #ecfdf5; color: #047857; }
+.message.error {
+    background: var(--error-bg);
+    border-color: var(--error-border);
+    border-left-color: #dc2626;
+    color: var(--error-text);
+}
 
-.public-links {
+.message.success {
+    background: var(--success-bg);
+    border-color: var(--success-border);
+    border-left-color: #059669;
+    color: var(--success-text);
+}
+
+/* Form */
+.login-card form {
     display: flex;
-    justify-content: center;
-    gap: 18px;
-    margin-top: 24px;
-    font-size: 13px;
+    flex-direction: column;
 }
 
-.public-links a { color: #315b85; font-weight: 700; text-decoration: none; }
-.public-links a:hover { text-decoration: underline; }
+.login-card label {
+    display: block;
+    margin-top: 16px;
+    margin-bottom: 6px;
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: #1e293b;
+}
 
-@media (max-width: 520px) {
-    .login-card { border-radius: 17px; padding: 28px 22px; }
-    .public-links { align-items: center; flex-direction: column; gap: 10px; }
+.login-card label:first-of-type {
+    margin-top: 0;
+}
+
+.login-card input {
+    width: 100%;
+    padding: 12px 14px;
+    font: inherit;
+    font-size: 0.95rem;
+    color: var(--text-main);
+    background: var(--surface-muted);
+    border: 1.5px solid var(--border);
+    border-radius: 10px;
+    outline: none;
+    transition: border-color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.login-card input:hover {
+    border-color: #bcc8d8;
+}
+
+.login-card input:focus {
+    background: var(--surface);
+    border-color: var(--navy-900);
+    box-shadow: 0 0 0 4px var(--gold-soft);
+}
+
+.login-card button[type="submit"] {
+    margin-top: 24px;
+    width: 100%;
+    padding: 13px 18px;
+    font: inherit;
+    font-size: 0.95rem;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    color: #ffffff;
+    background: linear-gradient(135deg, var(--navy-900) 0%, var(--navy-800) 100%);
+    border: 1px solid rgba(226, 190, 93, 0.25);
+    border-radius: 11px;
+    cursor: pointer;
+    box-shadow: 0 10px 22px rgba(11, 31, 58, 0.24);
+    transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
+}
+
+.login-card button[type="submit"]:hover {
+    transform: translateY(-1px);
+    filter: brightness(1.08);
+    box-shadow: 0 14px 26px rgba(11, 31, 58, 0.32);
+}
+
+.login-card button[type="submit"]:active {
+    transform: translateY(0);
+    box-shadow: 0 6px 14px rgba(11, 31, 58, 0.22);
+}
+
+.login-card button[type="submit"]:focus-visible,
+.public-links a:focus-visible {
+    outline: 2px solid var(--gold-500);
+    outline-offset: 2px;
+}
+
+/* Link bawah */
+.public-links {
+    margin-top: 24px;
+    padding-top: 18px;
+    border-top: 1px solid #e8eef5;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.public-links a {
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: var(--navy-800);
+    text-decoration: none;
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: #f3f6fa;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.public-links a:hover {
+    background: #e9eff7;
+    color: var(--navy-950);
+}
+
+@keyframes cardEnter {
+    from {
+        opacity: 0;
+        transform: translateY(10px);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@media (max-width: 480px) {
+    .login-card {
+        padding: 28px 22px 24px;
+        border-radius: 16px;
+    }
+
+    .public-links {
+        justify-content: center;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .login-card {
+        animation: none;
+    }
+
+    .login-card input,
+    .login-card button[type="submit"],
+    .public-links a {
+        transition: none;
+    }
 }

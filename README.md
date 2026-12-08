@@ -1,11 +1,11 @@
 # AURUMKALA
 
 AURUMKALA adalah API dan dashboard untuk melihat, menyimpan, dan
-memantau publikasi harga emas resmi Antam serta UBS.
+memantau harga emas Antam di toko Galeri 24 (Pegadaian) serta harga resmi UBS.
 
 Namanya berasal dari *aurum* — emas, lambang unsur Au — dan *kala*, yaitu waktu.
 Gabungan keduanya berarti "emas pada waktunya", sesuai tugas aplikasi ini: menyimpan
-harga emas resmi persis seperti yang berlaku pada satu titik waktu, lalu menjaganya
+harga emas persis seperti yang berlaku pada satu titik waktu, lalu menjaganya
 tetap bisa ditelusuri.
 
 Fitur utama:
@@ -16,7 +16,7 @@ Fitur utama:
 - riwayat snapshot di database;
 - pembaruan otomatis Senin–Sabtu;
 - sinkronisasi manual dari dashboard admin;
-- ekspor CSV dan dokumentasi OpenAPI.
+- ekspor Excel dan CSV, serta dokumentasi OpenAPI.
 
 ## Menjalankan aplikasi
 

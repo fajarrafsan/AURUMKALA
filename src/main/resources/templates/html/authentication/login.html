@@ -5,15 +5,17 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#0b1f3a">
     <title>Masuk Admin | AURUMKALA</title>
+    <link rel="icon" href="/favicon.ico" sizes="32x32">
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png">
     <link rel="stylesheet" href="/css/login.css">
 </head>
 <body>
     <main class="login-shell">
         <section class="login-card" aria-labelledby="loginTitle">
-            <div class="brand-mark" aria-hidden="true">AK</div>
-            <p class="eyebrow">AURUMKALA</p>
+            <p class="brand"><img src="/images/logo.svg" alt="" width="36" height="36">AURUMKALA</p>
             <h1 id="loginTitle">Masuk ke dashboard</h1>
-            <p class="intro">Kelola sinkronisasi dan riwayat harga resmi Antam serta UBS.</p>
+            <p class="intro">Kelola sinkronisasi dan riwayat harga emas Antam dan UBS.</p>
 
             <div class="message error" role="alert" th:if="${param.error}">
                 Nama pengguna atau kata sandi tidak sesuai.

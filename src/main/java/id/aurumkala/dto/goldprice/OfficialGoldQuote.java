@@ -5,9 +5,13 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+
 import id.aurumkala.model.goldprice.OfficialGoldBrand;
 
 /** Published denomination prices. No spot-price conversion, markup, or rounding. */
+// Snapshot lama masih memuat manualEntry, yang sudah tidak dipakai.
+@JsonIgnoreProperties(ignoreUnknown = true)
 public record OfficialGoldQuote(
         OfficialGoldBrand brand, String currency, String purity, String priceType,
         String sourceName, List<String> sourceUrls, String location, String productSeries,

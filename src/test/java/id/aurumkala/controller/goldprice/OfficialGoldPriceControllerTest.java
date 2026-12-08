@@ -39,6 +39,14 @@ class OfficialGoldPriceControllerTest {
     }
 
     @Test
+    void galeri24PriceIsNotAnnouncedAsAnOfficialAntamPrice() throws Exception {
+        when(service.latest(OfficialGoldBrand.ANTAM_GALERI24))
+                .thenReturn(new OfficialGoldResponse(null, java.time.Instant.EPOCH, false, false, null));
+        mvc.perform(get("/gold-price/latest?brand=antam_galeri24")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.message").value("Harga Antam di Galeri 24 berhasil diambil"));
+    }
+
+    @Test
     void unknownBrandsAreBadRequests() throws Exception {
         mvc.perform(get("/gold-price/latest?brand=OTHER")).andExpect(status().isBadRequest());
         verifyNoInteractions(service);

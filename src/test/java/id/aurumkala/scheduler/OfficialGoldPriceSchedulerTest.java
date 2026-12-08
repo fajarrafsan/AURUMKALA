@@ -16,15 +16,16 @@ class OfficialGoldPriceSchedulerTest {
     @Test
     void aFailedPublisherDoesNotPreventTheOtherPublisherFromRefreshing() {
         OfficialGoldPriceService service = mock(OfficialGoldPriceService.class);
-        doThrow(new GoldPriceUnavailableException("Antam sedang tidak tersedia"))
-                .when(service).refresh(OfficialGoldBrand.ANTAM);
+        doThrow(new GoldPriceUnavailableException("Galeri 24 sedang tidak tersedia"))
+                .when(service).refresh(OfficialGoldBrand.ANTAM_GALERI24);
         when(service.refresh(OfficialGoldBrand.UBS))
                 .thenReturn(new OfficialGoldResponse(null, Instant.EPOCH, false, false, null));
 
         new OfficialGoldPriceScheduler(service).refreshOfficialPrices();
 
         var ordered = inOrder(service);
-        ordered.verify(service).refresh(OfficialGoldBrand.ANTAM);
+        ordered.verify(service).refresh(OfficialGoldBrand.ANTAM_GALERI24);
         ordered.verify(service).refresh(OfficialGoldBrand.UBS);
+        verify(service, never()).refresh(OfficialGoldBrand.ANTAM);
     }
 }

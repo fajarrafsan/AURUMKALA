@@ -2,9 +2,11 @@ package id.aurumkala.service.goldprice;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -19,8 +21,10 @@ import id.aurumkala.dto.goldprice.OfficialGoldResponse;
 import id.aurumkala.model.goldprice.OfficialGoldBrand;
 import id.aurumkala.model.goldprice.OfficialGoldSnapshot;
 import id.aurumkala.repository.goldprice.OfficialGoldSnapshotRepository;
+import lombok.extern.slf4j.Slf4j;
 
 @Service
+@Slf4j
 public class OfficialGoldPriceService {
     private final OfficialGoldPageClient pages;
     private final OfficialGoldParser parser;
@@ -30,8 +34,8 @@ public class OfficialGoldPriceService {
     private final Duration cacheTtl;
     private final Duration failedRefreshCooldown;
     private final Map<OfficialGoldBrand, java.time.Instant> retryAfterFailure = new ConcurrentHashMap<>();
-    private final Map<OfficialGoldBrand, Object> locks = Map.of(
-            OfficialGoldBrand.ANTAM, new Object(), OfficialGoldBrand.UBS, new Object());
+    private final Map<OfficialGoldBrand, Object> locks = Arrays.stream(OfficialGoldBrand.values())
+            .collect(Collectors.toUnmodifiableMap(brand -> brand, brand -> new Object()));
 
     @Autowired
     public OfficialGoldPriceService(OfficialGoldPageClient pages, OfficialGoldParser parser,
@@ -99,9 +103,12 @@ public class OfficialGoldPriceService {
                 quote = switch (brand) {
                     case ANTAM -> parser.antam(pages.get(OfficialGoldPageClient.ANTAM_SELL),
                             pages.get(OfficialGoldPageClient.ANTAM_BUYBACK));
+                    case ANTAM_GALERI24 -> parser.galeri24Antam(pages.get(OfficialGoldPageClient.GALERI24));
                     case UBS -> parser.ubs(pages.get(OfficialGoldPageClient.UBS));
                 };
             } catch (GoldPriceUnavailableException ex) {
+                log.warn("{} gagal diambil: {} Penyebab: {}", brand.title(), ex.getMessage(),
+                        ex.getCause() == null ? "tidak diketahui" : ex.getCause().toString());
                 retryAfterFailure.put(brand, now.plus(failedRefreshCooldown));
                 if (previous != null) return response(previous, brand, true, true);
                 throw unavailable(brand);
@@ -130,18 +137,23 @@ public class OfficialGoldPriceService {
             boolean cached, boolean fallback) {
         try {
             OfficialGoldQuote quote = mapper.readValue(snapshot.getQuoteJson(), OfficialGoldQuote.class);
-            if (quote.brand() != brand || !"official".equals(quote.priceType())) {
+            if (quote.brand() != brand || !brand.priceType().equals(quote.priceType())) {
                 throw new GoldPriceUnavailableException("Data tersimpan tidak cocok dengan sumber resmi yang diminta.");
             }
             return new OfficialGoldResponse(quote, snapshot.getFetchedAt(), cached, fallback,
-                    fallback ? "Sumber resmi tidak tersedia; ini salinan terakhir, bukan pembaruan harga." : null);
+                    fallback ? warning(brand) : null);
         } catch (JsonProcessingException ex) {
             throw new GoldPriceUnavailableException("Data harga resmi tersimpan tidak dapat dibaca.");
         }
     }
 
+    private static String warning(OfficialGoldBrand brand) {
+        return (brand == OfficialGoldBrand.ANTAM_GALERI24 ? "Galeri 24 tidak dapat diakses" : "Sumber resmi tidak tersedia")
+                + "; ini salinan terakhir, bukan pembaruan harga.";
+    }
+
     private GoldPriceUnavailableException unavailable(OfficialGoldBrand brand) {
-        return new GoldPriceUnavailableException("Harga resmi " + brand
+        return new GoldPriceUnavailableException(brand.title()
                 + " belum tersedia. Sumber gagal diakses atau formatnya tidak dapat diverifikasi.");
     }
 }

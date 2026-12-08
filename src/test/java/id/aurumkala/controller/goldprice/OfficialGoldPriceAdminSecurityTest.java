@@ -58,6 +58,13 @@ class OfficialGoldPriceAdminSecurityTest {
     }
 
     @Test
+    void logoAndBrowserIconsAreAvailableOnTheLoginPage() throws Exception {
+        for (String path : new String[] {"/images/logo.svg", "/favicon.svg", "/favicon.ico", "/apple-touch-icon.png"}) {
+            mvc.perform(get(path)).andExpect(status().isOk());
+        }
+    }
+
+    @Test
     void anonymousRefreshWithCsrfReturnsJsonUnauthorized() throws Exception {
         SessionToken sessionToken = newSessionToken();
 

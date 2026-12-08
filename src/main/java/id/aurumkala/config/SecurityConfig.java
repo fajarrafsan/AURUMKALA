@@ -40,7 +40,8 @@ public class SecurityConfig {
                 .cors(cors -> cors.configurationSource(corsConfigurationSource))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(
-                                "/", "/auth/login", "/css/**", "/js/**", "/favicon.ico",
+                                "/", "/auth/login", "/css/**", "/js/**", "/images/**",
+                                "/favicon.ico", "/favicon.svg", "/apple-touch-icon.png",
                                 "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html")
                         .permitAll()
                         .requestMatchers(HttpMethod.GET,

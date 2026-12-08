@@ -1,7 +1,5 @@
 package id.aurumkala.controller.admin;
 
-import java.util.Locale;
-
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -28,7 +26,7 @@ import lombok.RequiredArgsConstructor;
 public class OfficialGoldPriceAdminController {
     private final OfficialGoldPriceService service;
 
-    @Operation(summary = "Sinkronkan ulang harga resmi untuk satu merek")
+    @Operation(summary = "Sinkronkan ulang harga dari satu sumber")
     @PostMapping("/refresh")
     public ApiResponse<OfficialGoldResponse> refresh(
             @RequestParam(defaultValue = "ANTAM") String brand,
@@ -36,20 +34,12 @@ public class OfficialGoldPriceAdminController {
         if (!"XMLHttpRequest".equals(requestedWith)) {
             throw new IllegalArgumentException("Permintaan sinkronisasi harus berasal dari dashboard admin.");
         }
-        OfficialGoldBrand requestedBrand = brand(brand);
+        OfficialGoldBrand requestedBrand = OfficialGoldBrand.parse(brand);
         OfficialGoldResponse result = service.refresh(requestedBrand);
         String message = result.fallback()
-                ? "Sumber resmi tidak tersedia; data terakhir tetap digunakan"
-                : "Harga resmi " + requestedBrand + " berhasil disinkronkan";
+                ? "Sumber tidak tersedia; data terakhir tetap digunakan"
+                : requestedBrand.title() + " berhasil disinkronkan";
         return ApiResponse.success(message, result);
-    }
-
-    private OfficialGoldBrand brand(String input) {
-        try {
-            return OfficialGoldBrand.valueOf(input.strip().toUpperCase(Locale.ROOT));
-        } catch (IllegalArgumentException | NullPointerException ex) {
-            throw new IllegalArgumentException("brand harus ANTAM atau UBS.");
-        }
     }
 
     @ExceptionHandler(IllegalArgumentException.class)
@@ -66,6 +56,6 @@ public class OfficialGoldPriceAdminController {
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiResponse<Void>> unexpected(Exception ex) {
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(ApiResponse.error("Gagal menyinkronkan data harga resmi."));
+                .body(ApiResponse.error("Gagal menyinkronkan data harga."));
     }
 }

@@ -6,6 +6,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeFormatterBuilder;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -25,7 +26,11 @@ public class OfficialGoldParser {
     private static final Pattern WEIGHT = Pattern.compile("([0-9]+(?:[.,][0-9]+)?)\\s*(?:gr|gram)", Pattern.CASE_INSENSITIVE);
     private static final DateTimeFormatter ANTAM_DATE = format("dd MMM uuuu", Locale.ENGLISH);
     private static final DateTimeFormatter ANTAM_TIME = format("dd MMM uuuu HH:mm:ss", Locale.ENGLISH);
-    private static final DateTimeFormatter UBS_DATE = format("dd MMMM uuuu", Locale.forLanguageTag("id-ID"));
+    // UBS menulis nama bulan dalam bahasa Inggris ("08 December 2026"); ejaan Indonesia tetap diterima.
+    private static final List<DateTimeFormatter> UBS_DATES = List.of(
+            format("dd MMMM uuuu", Locale.ENGLISH), format("dd MMMM uuuu", Locale.forLanguageTag("id-ID")));
+    private static final Pattern GALERI24_UPDATED = Pattern.compile("Diperbarui \\p{L}+, (.+)");
+    private static final DateTimeFormatter GALERI24_DATE = format("d MMMM uuuu", Locale.forLanguageTag("id-ID"));
     private static final Set<BigDecimal> ANTAM_WEIGHTS = weights(
             "0.5", "1", "2", "3", "5", "10", "25", "50", "100", "250", "500", "1000");
     private static final Set<BigDecimal> UBS_WEIGHTS = weights(
@@ -72,8 +77,49 @@ public class OfficialGoldParser {
                     location, "Emas Batangan", sellDate, buybackAt.toLocalDate(), buybackAt,
                     header.get(2).text(), buybackPerGram, List.copyOf(prices));
         } catch (RuntimeException ex) {
-            throw invalid("ANTAM");
+            throw invalid("ANTAM", ex);
         }
+    }
+
+    /** Harga emas Antam di Galeri 24. Bagian Retro, Batik, dan Non Pegadaian memiliki id sendiri dan tidak dibaca. */
+    public OfficialGoldQuote galeri24Antam(Document doc) {
+        try {
+            Element section = doc.getElementById("ANTAM");
+            require(section != null);
+            require(section.getAllElements().stream().anyMatch(e -> e.ownText().equals("Harga ANTAM")));
+            var updated = section.getAllElements().stream().map(e -> GALERI24_UPDATED.matcher(e.ownText()))
+                    .filter(java.util.regex.Matcher::matches).findFirst().orElseThrow();
+            LocalDate date = LocalDate.parse(updated.group(1).strip(), GALERI24_DATE);
+            Element header = section.getAllElements().stream()
+                    .filter(e -> e.children().eachText().equals(List.of("Berat", "Harga Jual", "Harga Buyback")))
+                    .findFirst().orElseThrow();
+            List<Denomination> prices = new ArrayList<>();
+            for (Element row = header.nextElementSibling(); row != null; row = row.nextElementSibling()) {
+                var cells = row.children();
+                require(cells.size() == 3);
+                BigDecimal sell = retailerPrice(cells.get(1).text());
+                BigDecimal buyback = retailerPrice(cells.get(2).text());
+                if (sell == null) continue;
+                require(buyback == null || buyback.compareTo(sell) <= 0);
+                prices.add(new Denomination(weight(cells.get(0).text() + " gr"), sell, null, buyback));
+            }
+            // Toko tidak selalu menjual semua pecahan, tetapi pecahan 1 gram wajib ada sebagai acuan.
+            var weights = new HashSet<BigDecimal>();
+            for (var price : prices) require(weights.add(price.weightGrams()));
+            require(ANTAM_WEIGHTS.containsAll(weights) && weights.contains(BigDecimal.ONE));
+            return new OfficialGoldQuote(OfficialGoldBrand.ANTAM_GALERI24, "IDR", null,
+                    OfficialGoldBrand.ANTAM_GALERI24.priceType(), "Galeri 24 (Pegadaian)",
+                    List.of(OfficialGoldPageClient.GALERI24), null, "Emas batangan Antam", date, date, null,
+                    "Sesuai harga jual Galeri 24; rincian pajak tidak dicantumkan pada tabel.",
+                    null, List.copyOf(prices));
+        } catch (RuntimeException ex) {
+            throw invalid("Antam di Galeri 24", ex);
+        }
+    }
+
+    /** Galeri 24 menulis Rp0 untuk pecahan yang sedang tidak dijual atau tidak dibeli kembali. */
+    private static BigDecimal retailerPrice(String text) {
+        return text.strip().equals("Rp0") ? null : rupiah(text);
     }
 
     public OfficialGoldQuote ubs(Document doc) {
@@ -89,7 +135,7 @@ public class OfficialGoldParser {
             // #clock is a running browser clock, NOT the publication time of these prices.
             Element dateLabel = doc.select("p").stream().filter(p -> p.text().equals("Date"))
                     .findFirst().orElseThrow();
-            LocalDate date = LocalDate.parse(dateLabel.nextElementSibling().text(), UBS_DATE);
+            LocalDate date = ubsDate(dateLabel.nextElementSibling().text());
             List<Denomination> prices = new ArrayList<>();
             for (Element row : table.select("tbody tr")) {
                 var cells = row.select("td");
@@ -103,8 +149,20 @@ public class OfficialGoldParser {
                     date, date, null, "Sesuai harga yang dipublikasikan UBS Lifestyle; rincian pajak tidak dicantumkan pada tabel.",
                     null, List.copyOf(prices));
         } catch (RuntimeException ex) {
-            throw invalid("UBS");
+            throw invalid("UBS", ex);
         }
+    }
+
+    private static LocalDate ubsDate(String text) {
+        DateTimeParseException failure = null;
+        for (DateTimeFormatter formatter : UBS_DATES) {
+            try {
+                return LocalDate.parse(text.strip(), formatter);
+            } catch (DateTimeParseException ex) {
+                failure = ex;
+            }
+        }
+        throw failure;
     }
 
     private static BigDecimal weight(String text) {
@@ -147,7 +205,7 @@ public class OfficialGoldParser {
                 .withResolverStyle(java.time.format.ResolverStyle.STRICT);
     }
 
-    private static GoldPriceUnavailableException invalid(String brand) {
-        return new GoldPriceUnavailableException("Format harga resmi " + brand + " tidak dapat diverifikasi.");
+    private static GoldPriceUnavailableException invalid(String brand, RuntimeException cause) {
+        return new GoldPriceUnavailableException("Format harga " + brand + " tidak dapat diverifikasi.", cause);
     }
 }

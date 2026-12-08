@@ -1,6 +1,5 @@
 package id.aurumkala.controller.goldprice;
 
-import java.util.Locale;
 import java.util.Map;
 
 import org.springframework.http.HttpStatus;
@@ -27,20 +26,22 @@ public class OfficialGoldPriceController {
     public ApiResponse<?> endpoints() {
         return ApiResponse.success("AURUMKALA Official Monitor API", Map.of(
                 "latest", "/gold-price/latest?brand=ANTAM",
+                "antamGaleri24", "/gold-price/latest?brand=ANTAM_GALERI24",
                 "ubs", "/gold-price/latest?brand=UBS",
                 "history", "/gold-price/history?brand=ANTAM&page=0&size=10",
                 "dashboard", "/admin/harga-emas",
                 "priceType", "official",
-                "note", "Harga per pecahan sesuai publikasi sumber. Riwayat dimulai sejak data pertama dikumpulkan."));
+                "note", "Harga per pecahan sesuai publikasi sumber. ANTAM_GALERI24 adalah harga toko Galeri 24, bukan harga dari Antam. Riwayat dimulai sejak data pertama dikumpulkan."));
     }
 
-    @Operation(summary = "Harga resmi terbaru per merek", description = "Publikasi Antam/UBS dengan cache 15 menit; tanpa konversi kadar atau markup.")
+    @Operation(summary = "Harga resmi terbaru per merek", description = "Publikasi Antam/UBS, atau harga Antam di Galeri 24 (ANTAM_GALERI24), dengan cache 15 menit; tanpa konversi kadar atau markup.")
     @GetMapping({"/latest", "/fetch-external"})
     public ApiResponse<OfficialGoldResponse> latest(@RequestParam(defaultValue = "ANTAM") String brand) {
-        var result = service.latest(brand(brand));
+        var requestedBrand = OfficialGoldBrand.parse(brand);
+        var result = service.latest(requestedBrand);
         return ApiResponse.success(result.fallback()
                 ? "Sumber resmi tidak tersedia; menampilkan salinan terakhir"
-                : "Harga resmi berhasil diambil", result);
+                : requestedBrand.title() + " berhasil diambil", result);
     }
 
     @Operation(summary = "Riwayat harga resmi yang sudah dikumpulkan")
@@ -48,15 +49,7 @@ public class OfficialGoldPriceController {
     public ApiResponse<OfficialGoldHistoryResponse> history(@RequestParam(defaultValue = "ANTAM") String brand,
             @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "10") int size) {
         return ApiResponse.success("Riwayat harga resmi",
-                OfficialGoldHistoryResponse.from(service.history(brand(brand), page, size)));
-    }
-
-    private OfficialGoldBrand brand(String input) {
-        try {
-            return OfficialGoldBrand.valueOf(input.strip().toUpperCase(Locale.ROOT));
-        } catch (IllegalArgumentException ex) {
-            throw new IllegalArgumentException("brand harus ANTAM atau UBS.");
-        }
+                OfficialGoldHistoryResponse.from(service.history(OfficialGoldBrand.parse(brand), page, size)));
     }
 
     @ExceptionHandler(IllegalArgumentException.class)

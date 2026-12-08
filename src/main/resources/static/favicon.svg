@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- Bentuk sama dengan images/logo.svg; batang atas menjadi terang pada tab browser gelap. -->
+  <style>.top { fill: #0f1b2d } @media (prefers-color-scheme: dark) { .top { fill: #f6efdd } }</style>
+  <path class="top" d="M3 2h26l-7 13H10z"/>
+  <path fill="#d4a537" d="M10 17h12l7 13H3z"/>
+</svg>

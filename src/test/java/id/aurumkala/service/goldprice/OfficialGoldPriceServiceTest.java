@@ -140,6 +140,29 @@ class OfficialGoldPriceServiceTest {
     }
 
     @Test
+    void galeri24IsStoredUnderItsOwnSourceAndNeverAsTheOfficialAntamPrice() throws Exception {
+        when(pages.get(OfficialGoldPageClient.GALERI24)).thenReturn(fixture("galeri24"));
+        when(repository.save(any())).thenAnswer(call -> call.getArgument(0));
+
+        var result = service.latest(OfficialGoldBrand.ANTAM_GALERI24);
+
+        assertThat(result.quote().brand()).isEqualTo(OfficialGoldBrand.ANTAM_GALERI24);
+        assertThat(result.quote().priceType()).isEqualTo("retailer");
+        verify(repository).save(argThat(snapshot -> snapshot.getBrand() == OfficialGoldBrand.ANTAM_GALERI24));
+        verify(repository, never()).findFirstByBrandOrderByFetchedAtDescIdDesc(OfficialGoldBrand.ANTAM);
+    }
+
+    @Test
+    void snapshotsThatStillContainTheRemovedManualEntryFieldAreReadable() throws Exception {
+        var snapshot = stored(now.minusSeconds(30));
+        snapshot.setQuoteJson(snapshot.getQuoteJson().replaceFirst("}$", ",\"manualEntry\":false}"));
+        when(repository.findFirstByBrandOrderByFetchedAtDescIdDesc(OfficialGoldBrand.UBS)).thenReturn(Optional.of(snapshot));
+
+        assertThat(snapshot.getQuoteJson()).endsWith(",\"manualEntry\":false}");
+        assertThat(service.latest(OfficialGoldBrand.UBS).quote().prices()).isNotEmpty();
+    }
+
+    @Test
     void invalidPaginationNeverQueriesTheDatabase() {
         assertThatThrownBy(() -> service.history(OfficialGoldBrand.UBS, -1, 10)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> service.history(OfficialGoldBrand.UBS, 0, 101)).isInstanceOf(IllegalArgumentException.class);

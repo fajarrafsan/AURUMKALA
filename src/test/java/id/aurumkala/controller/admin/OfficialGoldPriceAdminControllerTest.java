@@ -49,7 +49,7 @@ class OfficialGoldPriceAdminControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.fallback").value(true))
                 .andExpect(jsonPath("$.message")
-                        .value("Sumber resmi tidak tersedia; data terakhir tetap digunakan"));
+                        .value("Sumber tidak tersedia; data terakhir tetap digunakan"));
     }
 
     @Test

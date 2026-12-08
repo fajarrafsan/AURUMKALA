@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { crc32 } = require('node:zlib');
 
 const {
     OfficialGoldDashboard,
@@ -11,29 +12,10 @@ const {
     buybackPrice,
     priceChange,
     niceScale,
-    buildCsv
+    buildCsv,
+    buildExcel,
+    statusText
 } = require('../../main/resources/static/js/official-gold-dashboard.js');
-
-function antamQuote(overrides = {}) {
-    return {
-        brand: 'ANTAM',
-        currency: 'IDR',
-        purity: '999.9',
-        sourceName: 'Logam Mulia Antam',
-        sourceUrls: ['https://www.logammulia.com/id/harga-emas-hari-ini'],
-        location: 'Butik Emas LM Jakarta',
-        productSeries: 'Emas Batangan Antam',
-        sellPublishedDate: '2026-09-06',
-        buybackPublishedDate: '2026-09-06',
-        taxLabel: 'Harga termasuk PPh 0,25%',
-        buybackPricePerGram: 2010000,
-        prices: [
-            { weightGrams: 0.5, sellPrice: 1120000, sellPriceWithTax: 1122800, buybackPrice: null },
-            { weightGrams: 1, sellPrice: 2140000, sellPriceWithTax: 2145350, buybackPrice: null }
-        ],
-        ...overrides
-    };
-}
 
 function ubsQuote(overrides = {}) {
     return {
@@ -54,6 +36,17 @@ function ubsQuote(overrides = {}) {
         ],
         ...overrides
     };
+}
+
+function galeri24Quote(overrides = {}) {
+    return ubsQuote({
+        brand: 'ANTAM_GALERI24',
+        purity: null,
+        sourceName: 'Galeri 24 (Pegadaian)',
+        sellPublishedDate: '2026-12-08',
+        prices: [{ weightGrams: 1, sellPrice: 2563000, sellPriceWithTax: null, buybackPrice: 2238000 }],
+        ...overrides
+    });
 }
 
 function officialResponse(quote, overrides = {}) {
@@ -114,19 +107,8 @@ test('formatter treats missing or invalid official values as unavailable, never 
     assert.match(formatMoney(2140000), /^Rp.*2\.140\.000$/);
     assert.equal(formatWeight(0.5), '0,5 gram');
     assert.equal(normalizeBrand('ubs'), 'UBS');
-    assert.equal(normalizeBrand('unknown'), 'ANTAM');
-});
-
-test('1 gram selection uses Antam tax-inclusive retail and official per-gram buyback', () => {
-    const quote = antamQuote();
-    assert.equal(oneGram(quote).sellPrice, 2140000);
-    assert.equal(retailPrice(quote), 2145350);
-    assert.equal(buybackPrice(quote), 2010000);
-
-    const withoutTax = antamQuote({
-        prices: [{ weightGrams: 1, sellPrice: 2140000, sellPriceWithTax: null }]
-    });
-    assert.equal(retailPrice(withoutTax), 2140000);
+    assert.equal(normalizeBrand('unknown'), 'ANTAM_GALERI24');
+    assert.equal(normalizeBrand('ANTAM'), 'ANTAM_GALERI24');
 });
 
 test('1 gram selection uses UBS customer-buy and denomination buyback values', () => {
@@ -136,23 +118,79 @@ test('1 gram selection uses UBS customer-buy and denomination buyback values', (
     assert.equal(buybackPrice(quote), 1980000);
 });
 
-test('CSV export keeps official brand-specific columns and safely quotes source text', () => {
-    const antamCsv = buildCsv(officialResponse(antamQuote({ sourceName: 'Antam, Logam "Mulia"' })));
-    assert.match(antamCsv, /"Sumber","Antam, Logam ""Mulia"""/);
-    assert.match(antamCsv, /"Buyback per gram \(IDR\)","2010000"/);
-    assert.match(antamCsv, /"Harga dasar \(IDR\)","Harga termasuk pajak \(IDR\)"/);
-    assert.match(antamCsv, /"1","2140000","2145350"/);
+test('CSV opens as separate columns with Indonesian regional settings', () => {
+    const csv = buildCsv(officialResponse(ubsQuote()));
+    const lines = csv.split('\r\n');
+    assert.equal(lines[0], 'Harga emas UBS');
+    assert.match(lines[1], /^Publikasi 6 Sep 2026\. Diambil 6 Sep 2026, 09\.15 WIB\.$/);
+    assert.match(lines[2], /UBS Lifestyle, https:\/\/ubslifestyle\.com/);
+    assert.equal(lines[5], 'Gram;Harga beli;Buyback;Selisih;Per gram');
+    assert.equal(lines[6], '0,5;1100000;985000;115000;2200000');
+    assert.equal(lines[7], '1;2110000;1980000;130000;2110000');
+    assert.doesNotMatch(csv, /Salinan terakhir/);
+});
 
-    const ubsCsv = buildCsv(officialResponse(ubsQuote(), { fallback: true }));
-    assert.match(ubsCsv, /"Status","Salinan terakhir"/);
-    assert.match(ubsCsv, /"Harga beli pelanggan \(IDR\)","Buyback \(IDR\)"/);
-    assert.doesNotMatch(ubsCsv, /Harga termasuk pajak/);
-    assert.match(ubsCsv, /"1","2110000","1980000"/);
+test('CSV marks fallback data, leaves missing prices empty, and quotes separators in source text', () => {
+    const csv = buildCsv(officialResponse(galeri24Quote({
+        sourceName: 'Galeri 24; "Pegadaian"',
+        prices: [{ weightGrams: 1, sellPrice: 2563000, buybackPrice: null }]
+    }), { fallback: true }));
+    assert.match(csv, /^Harga emas Antam di Galeri 24\r\n/);
+    assert.match(csv, /bukan harga dari Antam/);
+    assert.match(csv, /"Sumber: Galeri 24; ""Pegadaian"", https:[^"]+"/);
+    assert.match(csv, /Salinan terakhir, bukan pembaruan harga/);
+    assert.match(csv, /\r\n1;2563000;;;2563000\r\n$/);
+});
+
+/** Membaca arsip ZIP tanpa kompresi lewat direktori pusatnya, sekaligus memeriksa ukuran dan CRC. */
+function unzip(bytes) {
+    const buffer = Buffer.from(bytes);
+    const end = buffer.length - 22;
+    assert.equal(buffer.readUInt32LE(end), 0x06054b50);
+    const files = {};
+    let entry = buffer.readUInt32LE(end + 16);
+    for (let index = 0; index < buffer.readUInt16LE(end + 10); index += 1) {
+        assert.equal(buffer.readUInt32LE(entry), 0x02014b50);
+        const size = buffer.readUInt32LE(entry + 24);
+        const nameLength = buffer.readUInt16LE(entry + 28);
+        const start = buffer.readUInt32LE(entry + 42);
+        assert.equal(buffer.readUInt32LE(start), 0x04034b50);
+        const data = buffer.subarray(start + 30 + nameLength, start + 30 + nameLength + size);
+        assert.equal(buffer.readUInt32LE(entry + 16), crc32(data));
+        files[buffer.toString('utf8', entry + 46, entry + 46 + nameLength)] = data.toString('utf8');
+        entry += 46 + nameLength;
+    }
+    assert.equal(entry, end);
+    return files;
+}
+
+test('Excel export stores real numbers, formulas, and a link to the source', () => {
+    const files = unzip(buildExcel(officialResponse(galeri24Quote({ productSeries: 'Antam <1 & 2>\u0001' }))));
+    const sheet = files['xl/worksheets/sheet1.xml'];
+    assert.match(files['xl/workbook.xml'], /<sheet name="Antam di Galeri 24"/);
+    assert.match(sheet, /Harga emas Antam di Galeri 24/);
+    assert.match(sheet, /<c r="A5" s="\d+"><v>1<\/v><\/c><c r="B5" s="\d+"><v>2563000<\/v><\/c><c r="C5" s="\d+"><v>2238000<\/v><\/c>/);
+    assert.match(sheet, /<f>B5-C5<\/f><v>325000<\/v>/);
+    assert.match(sheet, /<f>B5\/A5<\/f><v>2563000<\/v>/);
+    assert.match(sheet, /Antam &lt;1 &amp; 2&gt;</);
+    assert.match(files['xl/worksheets/_rels/sheet1.xml.rels'], /Target="https:\/\/ubslifestyle\.com[^"]*" TargetMode="External"/);
+    assert.doesNotMatch(sheet, /Salinan terakhir/);
+});
+
+test('Excel export marks fallback data and shows a dash instead of inventing a missing price', () => {
+    const sheet = unzip(buildExcel(officialResponse(galeri24Quote({
+        sourceUrls: ['javascript:alert(1)'],
+        prices: [{ weightGrams: 1, sellPrice: 2563000, buybackPrice: null }]
+    }), { fallback: true })))['xl/worksheets/sheet1.xml'];
+    assert.match(sheet, /Salinan terakhir, bukan pembaruan harga/);
+    assert.equal(sheet.match(/>—</g).length, 2);
+    assert.doesNotMatch(sheet, /<f>B\d+-C\d+<\/f>|<hyperlink|javascript/);
+    assert.equal(buildExcel(null), null);
 });
 
 test('latest and history requests use the official read endpoints and same-origin credentials', async () => {
     const calls = [];
-    const latest = officialResponse(antamQuote());
+    const latest = officialResponse(galeri24Quote());
     const history = { content: [latest], page: 0, size: 10, totalPages: 1, totalElements: 1 };
     const dashboard = new OfficialGoldDashboard({
         document: null,
@@ -163,11 +201,11 @@ test('latest and history requests use the official read endpoints and same-origi
         }
     });
 
-    await dashboard.loadLatest('ANTAM', { render: false });
+    await dashboard.loadLatest('ANTAM_GALERI24', { render: false });
     await dashboard.loadHistory();
 
-    assert.equal(calls[0].url, '/gold-price/latest?brand=ANTAM');
-    assert.equal(calls[1].url, '/gold-price/history?brand=ANTAM&page=0&size=10');
+    assert.equal(calls[0].url, '/gold-price/latest?brand=ANTAM_GALERI24');
+    assert.equal(calls[1].url, '/gold-price/history?brand=ANTAM_GALERI24&page=0&size=10');
     for (const call of calls) {
         assert.equal(call.options.credentials, 'same-origin');
         assert.equal(call.options.headers.Accept, 'application/json');
@@ -204,7 +242,7 @@ test('admin refresh posts to the protected endpoint with AJAX and same-origin he
     assert.equal(calls[0].options.headers['X-CSRF-TOKEN'], 'test-csrf-token');
     assert.equal(calls[1].url, '/gold-price/history?brand=UBS&page=0&size=10');
     assert.deepEqual(toasts.at(-1), {
-        message: 'Data resmi UBS berhasil disinkronkan.',
+        message: 'Data UBS berhasil disinkronkan.',
         type: 'success'
     });
 });
@@ -217,17 +255,17 @@ test('fallback response is visibly marked and preserves the provider warning', (
         document: documentWith({
             dataNotice: notice,
             dataNoticeText: noticeText,
-            sourceStatusANTAM: sourceStatus
+            sourceStatusANTAM_GALERI24: sourceStatus
         }),
         fetch: async () => { throw new Error('unused'); }
     });
-    const fallback = officialResponse(antamQuote(), {
+    const fallback = officialResponse(galeri24Quote(), {
         fallback: true,
         warning: 'Sumber resmi belum dapat dihubungi; salinan terakhir ditampilkan.'
     });
 
     dashboard.renderNotice(fallback);
-    dashboard.renderSourceStatus('ANTAM', fallback);
+    dashboard.renderSourceStatus('ANTAM_GALERI24', fallback);
 
     assert.equal(notice.hidden, false);
     assert.equal(noticeText.textContent, fallback.warning);
@@ -257,7 +295,7 @@ test('failed refresh reports an error toast and restores the action state', asyn
 });
 
 test('fallback refresh uses a warning status instead of claiming a fresh synchronization', async () => {
-    const latest = officialResponse(antamQuote(), {
+    const latest = officialResponse(galeri24Quote(), {
         fallback: true,
         warning: 'Sumber resmi belum dapat dihubungi.'
     });
@@ -275,65 +313,10 @@ test('fallback refresh uses a warning status instead of claiming a fresh synchro
     await dashboard.refreshSelected();
 
     assert.deepEqual(toasts, [{
-        message: 'Sumber Antam belum dapat dihubungi. Salinan terakhir tetap ditampilkan.',
+        message: 'Sumber Antam di Galeri 24 belum dapat dihubungi. Salinan terakhir tetap ditampilkan.',
         type: 'warning'
     }]);
     assert.match(announcements.at(-1), /belum menghasilkan data baru/i);
-});
-
-test('mobile navigation keeps hidden regions inert and restores focus when it closes', () => {
-    let mediaListener;
-    let toggleFocused = 0;
-    let firstLinkFocused = 0;
-    const firstLink = element({ focus: () => { firstLinkFocused += 1; } });
-    const sidebar = element({ inert: false, querySelector: () => firstLink });
-    const main = element({ inert: false });
-    const toggle = element({ focus: () => { toggleFocused += 1; } });
-    const document = documentWith({ sidebar, mainContent: main, menuToggle: toggle });
-    const mediaQuery = {
-        matches: true,
-        addEventListener: (event, listener) => {
-            assert.equal(event, 'change');
-            mediaListener = listener;
-        }
-    };
-    const dashboard = new OfficialGoldDashboard({
-        document,
-        window: {
-            matchMedia: query => {
-                assert.equal(query, '(max-width: 1024px)');
-                return mediaQuery;
-            },
-            setTimeout: callback => callback()
-        },
-        fetch: async () => { throw new Error('unused'); }
-    });
-
-    dashboard.setupResponsiveNavigation();
-    assert.equal(sidebar.inert, true);
-    assert.equal(main.inert, false);
-
-    dashboard.setMenuOpen(true);
-    assert.equal(document.body.classList.contains('menu-open'), true);
-    assert.equal(sidebar.inert, false);
-    assert.equal(main.inert, true);
-    assert.equal(toggle['aria-expanded'], 'true');
-    assert.equal(toggle['aria-label'], 'Tutup menu');
-    assert.equal(firstLinkFocused, 1);
-
-    dashboard.setMenuOpen(false, true);
-    assert.equal(sidebar.inert, true);
-    assert.equal(main.inert, false);
-    assert.equal(toggleFocused, 1);
-
-    dashboard.setMenuOpen(true);
-    assert.equal(toggle['aria-label'], 'Tutup menu');
-    mediaQuery.matches = false;
-    mediaListener();
-    assert.equal(sidebar.inert, false);
-    assert.equal(main.inert, false);
-    assert.equal(toggle['aria-expanded'], 'false');
-    assert.equal(toggle['aria-label'], 'Buka menu');
 });
 
 test('history loading clears the previous brand chart and total before requesting new data', () => {
@@ -381,8 +364,8 @@ test('comparison marks retained values as problematic after a source request fai
         document: documentWith({ comparisonGrid: comparison }),
         fetch: async () => { throw new Error('unused'); }
     });
-    dashboard.latestByBrand.ANTAM = officialResponse(antamQuote());
-    dashboard.sourceErrors.ANTAM = 'Sumber belum dapat diperiksa';
+    dashboard.latestByBrand.ANTAM_GALERI24 = officialResponse(galeri24Quote());
+    dashboard.sourceErrors.ANTAM_GALERI24 = 'Sumber belum dapat diperiksa';
 
     dashboard.renderComparison();
 
@@ -397,18 +380,19 @@ test('aggregate source indicator follows available, fallback, and error states',
     const text = element();
     const dashboard = new OfficialGoldDashboard({
         document: documentWith({
-            sidebarSourceStatus: aggregate,
-            sidebarSourceStatusTitle: title,
-            sidebarSourceStatusText: text,
-            sourceStatusANTAM: element(),
+            sourceSummary: aggregate,
+            sourceSummaryTitle: title,
+            sourceSummaryText: text,
+            sourceStatusANTAM_GALERI24: element(),
             sourceStatusUBS: element()
         }),
         fetch: async () => { throw new Error('unused'); }
     });
-    dashboard.latestByBrand.ANTAM = officialResponse(antamQuote());
     dashboard.latestByBrand.UBS = officialResponse(ubsQuote());
-    dashboard.renderSourceStatus('ANTAM', dashboard.latestByBrand.ANTAM);
     dashboard.renderSourceStatus('UBS', dashboard.latestByBrand.UBS);
+    assert.equal(aggregate.dataset.state, 'loading');
+    dashboard.latestByBrand.ANTAM_GALERI24 = officialResponse(galeri24Quote());
+    dashboard.renderSourceStatus('ANTAM_GALERI24', dashboard.latestByBrand.ANTAM_GALERI24);
     assert.equal(aggregate.dataset.state, 'available');
 
     dashboard.latestByBrand.UBS = officialResponse(ubsQuote(), { fallback: true });
@@ -416,9 +400,9 @@ test('aggregate source indicator follows available, fallback, and error states',
     assert.equal(aggregate.dataset.state, 'fallback');
     assert.match(text.textContent, /UBS/);
 
-    dashboard.renderSourceError('ANTAM', 'Sumber Antam gagal');
+    dashboard.renderSourceError('ANTAM_GALERI24', 'Sumber gagal');
     assert.equal(aggregate.dataset.state, 'error');
-    assert.match(text.textContent, /Antam/);
+    assert.match(text.textContent, /Galeri 24/);
 });
 
 test('history rows use customer-buy wording and distinguish saved data from fallback', () => {
@@ -471,14 +455,14 @@ test('a late response from a previous brand selection cannot replace the visible
     dashboard.renderLatest = () => { visibleRenderCount += 1; };
     dashboard.selectionVersion = 4;
 
-    const pending = dashboard.loadLatest('ANTAM', { render: true, version: 4 });
+    const pending = dashboard.loadLatest('ANTAM_GALERI24', { render: true, version: 4 });
     dashboard.selectedBrand = 'UBS';
     dashboard.selectionVersion = 5;
-    resolveResponse(ok(officialResponse(antamQuote())));
+    resolveResponse(ok(officialResponse(galeri24Quote())));
     await pending;
 
     assert.equal(visibleRenderCount, 0);
-    assert.equal(dashboard.latestByBrand.ANTAM.quote.brand, 'ANTAM');
+    assert.equal(dashboard.latestByBrand.ANTAM_GALERI24.quote.brand, 'ANTAM_GALERI24');
 });
 
 test('price change compares with the latest earlier publication, not a same-day fetch', () => {
@@ -505,7 +489,7 @@ test('moving between history pages keeps the trend, and a single record explains
     const dashboard = new OfficialGoldDashboard({
         document: documentWith({ chartEmpty: empty, chartLine: line }),
         window: null,
-        fetch: async () => ok({ content: [officialResponse(antamQuote())], page: 0, size: 90, totalPages: 1, totalElements: 1 })
+        fetch: async () => ok({ content: [officialResponse(galeri24Quote())], page: 0, size: 90, totalPages: 1, totalElements: 1 })
     });
 
     dashboard.setHistoryLoading({ keepTrend: true });
@@ -515,4 +499,49 @@ test('moving between history pages keeps the trend, and a single record explains
     assert.equal(line.d, '');
     assert.equal(empty.hidden, false);
     assert.match(empty.textContent, /Baru ada satu data tersimpan/);
+});
+
+test('comparison names the cheaper brand only when both prices share a publication date', () => {
+    const comparison = element();
+    const dashboard = new OfficialGoldDashboard({
+        document: documentWith({ comparisonGrid: comparison }),
+        fetch: async () => { throw new Error('unused'); }
+    });
+    dashboard.latestByBrand.ANTAM_GALERI24 = officialResponse(galeri24Quote());
+    dashboard.latestByBrand.UBS = officialResponse(ubsQuote({ sellPublishedDate: '2026-12-08' }));
+    dashboard.renderComparison();
+    assert.match(comparison.innerHTML, /Harga beli UBS lebih rendah/);
+    assert.match(comparison.innerHTML, /Antam \(Galeri 24\)/);
+    assert.match(comparison.innerHTML, /harga toko Galeri 24/);
+
+    dashboard.latestByBrand.UBS = officialResponse(ubsQuote({ sellPublishedDate: '2026-12-07' }));
+    dashboard.renderComparison();
+    assert.doesNotMatch(comparison.innerHTML, /lebih rendah/);
+    assert.match(comparison.innerHTML, /Tanggal publikasi berbeda/);
+});
+
+test('Galeri 24 uses the published shop price and buyback', () => {
+    const quote = galeri24Quote();
+    assert.equal(normalizeBrand('antam_galeri24'), 'ANTAM_GALERI24');
+    assert.equal(retailPrice(quote), 2563000);
+    assert.equal(buybackPrice(quote), 2238000);
+});
+
+test('status text separates live, cached, and fallback data', () => {
+    assert.equal(statusText(officialResponse(galeri24Quote())), 'Terhubung');
+    assert.equal(statusText(officialResponse(galeri24Quote(), { cached: true })), 'Cache aktif');
+    assert.equal(statusText(officialResponse(galeri24Quote(), { cached: true, fallback: true })), 'Salinan terakhir');
+});
+
+test('source details skip what the publisher does not state instead of showing the currency as purity', () => {
+    const list = element();
+    const links = element();
+    const dashboard = new OfficialGoldDashboard({ document: documentWith({ sourceMetadata: list, sourceLinks: links }) });
+    dashboard.renderMetadata(officialResponse(galeri24Quote({ productSeries: 'Emas batangan Antam', buybackPublishedDate: '2026-12-08' })));
+    assert.doesNotMatch(list.innerHTML, /IDR|Lokasi|Tidak dicantumkan|<dt>Buyback/);
+    assert.match(list.innerHTML, /<dd>Emas batangan Antam<\/dd>/);
+
+    dashboard.renderMetadata(officialResponse(ubsQuote({ productSeries: 'Classic', purity: '999.9', sellPublishedDate: '2026-09-06', buybackPublishedDate: '2026-09-05' })));
+    assert.match(list.innerHTML, /Classic, kadar 999\.9/);
+    assert.match(list.innerHTML, /<dt>Buyback<\/dt><dd>5 Sep 2026/);
 });

@@ -50,6 +50,53 @@ class OfficialGoldParserTest {
     }
 
     @Test
+    void ubsAcceptsEnglishAndIndonesianMonthNames() throws Exception {
+        var doc = fixture("ubs");
+        for (String date : new String[] {"08 December 2026", "08 Desember 2026"}) {
+            doc.select("p").get(1).text(date);
+            assertThat(parser.ubs(doc).sellPublishedDate()).isEqualTo(LocalDate.of(2026, 12, 8));
+        }
+    }
+
+    @Test
+    void galeri24ReadsOnlyTheRegularAntamSectionAndIsLabelledAsARetailer() throws Exception {
+        var result = parser.galeri24Antam(fixture("galeri24"));
+        assertThat(result.prices()).hasSize(9);
+        assertThat(result.prices().get(1).weightGrams()).isEqualByComparingTo("1");
+        assertThat(result.prices().get(1).sellPrice()).isEqualByComparingTo("2563000");
+        assertThat(result.prices().get(1).buybackPrice()).isEqualByComparingTo("2238000");
+        assertThat(result.prices().get(1).sellPriceWithTax()).isNull();
+        assertThat(result.prices().get(8).weightGrams()).isEqualByComparingTo("100");
+        assertThat(result.sellPublishedDate()).isEqualTo(LocalDate.of(2026, 12, 8));
+        assertThat(result.priceType()).isEqualTo("retailer");
+        assertThat(result.sourceName()).contains("Galeri 24");
+    }
+
+    @Test
+    void galeri24SkipsUnavailableBarsButNeverTheOneGramReference() throws Exception {
+        var doc = fixture("galeri24");
+        doc.getElementById("ANTAM").getElementsContainingOwnText("Rp250.413.000").first().text("Rp0");
+        doc.getElementById("ANTAM").getElementsContainingOwnText("Rp111.388.000").first().text("Rp0");
+        var prices = parser.galeri24Antam(doc).prices();
+        assertThat(prices).hasSize(8);
+        assertThat(prices.get(7).buybackPrice()).isNull();
+
+        doc.getElementById("ANTAM").getElementsContainingOwnText("Rp2.563.000").first().text("Rp0");
+        assertThatThrownBy(() -> parser.galeri24Antam(doc)).isInstanceOf(GoldPriceUnavailableException.class);
+    }
+
+    @Test
+    void galeri24RejectsSwappedColumnsAndAMissingAntamSection() throws Exception {
+        var swapped = fixture("galeri24");
+        swapped.getElementById("ANTAM").getElementsContainingOwnText("Harga Jual").first().text("Harga Buyback");
+        assertThatThrownBy(() -> parser.galeri24Antam(swapped)).isInstanceOf(GoldPriceUnavailableException.class);
+
+        var missing = fixture("galeri24");
+        missing.getElementById("ANTAM").remove();
+        assertThatThrownBy(() -> parser.galeri24Antam(missing)).isInstanceOf(GoldPriceUnavailableException.class);
+    }
+
+    @Test
     void ubsClockChangesDoNotChangePublicationMetadata() throws Exception {
         var doc = fixture("ubs");
         var original = parser.ubs(doc);

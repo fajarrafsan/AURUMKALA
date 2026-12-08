@@ -15,7 +15,7 @@ public class SwaggerConfig {
         return new OpenAPI().info(new Info()
                 .title("AURUMKALA API")
                 .version("1.0.0")
-                .description("API harga dan riwayat publikasi resmi Antam serta UBS."));
+                .description("API harga dan riwayat emas Antam, Antam di Galeri 24, serta UBS."));
     }
 
     @Bean
