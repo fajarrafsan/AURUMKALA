@@ -9,6 +9,8 @@ const {
     oneGram,
     retailPrice,
     buybackPrice,
+    priceChange,
+    niceScale,
     buildCsv
 } = require('../../main/resources/static/js/official-gold-dashboard.js');
 
@@ -477,4 +479,40 @@ test('a late response from a previous brand selection cannot replace the visible
 
     assert.equal(visibleRenderCount, 0);
     assert.equal(dashboard.latestByBrand.ANTAM.quote.brand, 'ANTAM');
+});
+
+test('price change compares with the latest earlier publication, not a same-day fetch', () => {
+    const at = (date, price) => officialResponse(ubsQuote({
+        sellPublishedDate: date,
+        prices: [{ weightGrams: 1, sellPrice: price, buybackPrice: null }]
+    }));
+    const current = at('2026-09-06', 2100000);
+    const history = [current, at('2026-09-06', 2090000), at('2026-09-05', 2000000), at('2026-09-04', 1900000)];
+
+    assert.deepEqual(priceChange(current.quote, history), { amount: 100000, percent: 5, since: '2026-09-05' });
+    assert.equal(priceChange(current.quote, [current]), null);
+});
+
+test('chart scale uses round ticks that contain the data, including a flat series', () => {
+    assert.deepEqual(niceScale(2546000, 2646500).ticks, [2500000, 2550000, 2600000, 2650000]);
+    const flat = niceScale(2600000, 2600000);
+    assert.ok(flat.min < flat.max && flat.min <= 2600000 && flat.max >= 2600000);
+});
+
+test('moving between history pages keeps the trend, and a single record explains the empty chart', async () => {
+    const empty = element();
+    const line = element({ d: 'current line' });
+    const dashboard = new OfficialGoldDashboard({
+        document: documentWith({ chartEmpty: empty, chartLine: line }),
+        window: null,
+        fetch: async () => ok({ content: [officialResponse(antamQuote())], page: 0, size: 90, totalPages: 1, totalElements: 1 })
+    });
+
+    dashboard.setHistoryLoading({ keepTrend: true });
+    assert.equal(line.d, 'current line');
+
+    await dashboard.loadTrend();
+    assert.equal(line.d, '');
+    assert.equal(empty.hidden, false);
+    assert.match(empty.textContent, /Baru ada satu data tersimpan/);
 });

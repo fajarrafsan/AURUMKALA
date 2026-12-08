@@ -22,7 +22,6 @@
             </a>
 
             <nav class="sidebar-nav" aria-label="Menu utama">
-                <p class="nav-label">Harga resmi</p>
                 <a class="nav-link active" href="/admin/harga-emas" aria-current="page">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h16v2H4v-2Zm1-3.5 3.8-5 3 2.4L17 6l2 1.5-6.8 8.9-3-2.4L7 17l-2-1.5Z"/></svg>
                     <span>Monitor Harga</span>
@@ -43,10 +42,10 @@
                     <span><strong id="sidebarSourceStatusTitle">Memeriksa sumber</strong><small id="sidebarSourceStatusText">Antam Logam Mulia &amp; UBS Lifestyle</small></span>
                 </div>
                 <form class="logout-form" th:action="@{/auth/logout}" method="post">
-                <button class="nav-link logout-link" type="submit">
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5v16h5v2H3V2h7v2Zm4.6 3.6L20 13l-5.4 5.4-1.4-1.4 3-3H8v-2h8.2l-3-3 1.4-1.4Z"/></svg>
-                    <span>Keluar</span>
-                </button>
+                    <button class="nav-link logout-link" type="submit">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5v16h5v2H3V2h7v2Zm4.6 3.6L20 13l-5.4 5.4-1.4-1.4 3-3H8v-2h8.2l-3-3 1.4-1.4Z"/></svg>
+                        <span>Keluar</span>
+                    </button>
                 </form>
             </div>
         </aside>
@@ -57,12 +56,9 @@
                 <button class="icon-button menu-button" id="menuToggle" type="button" aria-controls="sidebar" aria-expanded="false" aria-label="Buka menu">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v2H4V6Zm0 5h16v2H4v-2Zm0 5h16v2H4v-2Z"/></svg>
                 </button>
-                <div class="topbar-title">
-                    <span class="eyebrow">Pusat data resmi</span>
-                    <span class="topbar-name">Harga Emas</span>
-                </div>
+                <h1 class="topbar-title">Harga Emas <span>Resmi</span></h1>
                 <div class="topbar-actions">
-                    <button class="button secondary-button" id="exportCsvButton" type="button" disabled>
+                    <button class="button secondary-button" id="exportCsvButton" type="button" aria-label="Unduh CSV" disabled>
                         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3h2v9l3-3 1.4 1.4L12 15.8l-5.4-5.4L8 9l3 3V3Zm-6 14h14v4H5v-4Z"/></svg>
                         <span>Unduh CSV</span>
                     </button>
@@ -74,117 +70,115 @@
             </header>
 
             <div class="page-container">
-                <section class="page-heading" aria-labelledby="pageTitle">
-                    <div>
-                        <p class="eyebrow">Sistem monitoring &amp; manajemen data</p>
-                        <h1 id="pageTitle">Harga Emas Resmi Antam &amp; UBS</h1>
-                        <p class="page-description">Pantau harga per pecahan, waktu publikasi, dan riwayat data langsung dari sumber resmi.</p>
-                    </div>
-                    <a class="text-link" href="#historySection">Lihat riwayat <span aria-hidden="true">↓</span></a>
-                </section>
-
-                <div class="source-status-grid" aria-label="Status sumber resmi">
-                    <article class="source-status-card is-loading" id="sourceStatusANTAM">
-                        <span class="source-monogram antam" aria-hidden="true">A</span>
-                        <span class="source-status-copy"><strong>Antam Logam Mulia</strong><small>Memeriksa sumber…</small></span>
-                        <span class="status-badge neutral">Memuat</span>
-                    </article>
-                    <article class="source-status-card is-loading" id="sourceStatusUBS">
-                        <span class="source-monogram ubs" aria-hidden="true">U</span>
-                        <span class="source-status-copy"><strong>UBS Lifestyle</strong><small>Memeriksa sumber…</small></span>
-                        <span class="status-badge neutral">Memuat</span>
-                    </article>
+                <div class="brand-tabs" role="tablist" aria-label="Pilih merek emas">
+                    <button class="brand-tab" id="tabANTAM" type="button" role="tab" aria-selected="true" aria-controls="brandPanel" data-brand="ANTAM">
+                        <span class="brand-tab-copy">
+                            <span class="brand-tab-name">Antam</span>
+                            <span class="source-status" id="sourceStatusANTAM" data-state="loading">Memeriksa sumber…</span>
+                        </span>
+                        <span class="brand-tab-price"><span id="tabPriceANTAM">—</span><small>per 1 gram</small></span>
+                    </button>
+                    <button class="brand-tab" id="tabUBS" type="button" role="tab" aria-selected="false" aria-controls="brandPanel" data-brand="UBS" tabindex="-1">
+                        <span class="brand-tab-copy">
+                            <span class="brand-tab-name">UBS</span>
+                            <span class="source-status" id="sourceStatusUBS" data-state="loading">Memeriksa sumber…</span>
+                        </span>
+                        <span class="brand-tab-price"><span id="tabPriceUBS">—</span><small>per 1 gram</small></span>
+                    </button>
                 </div>
 
-                <section class="dashboard-card data-workspace" aria-labelledby="latestHeading">
-                    <div class="workspace-header">
-                        <div>
-                            <p class="section-kicker">Data terkini</p>
-                            <h2 id="latestHeading">Harga resmi per merek</h2>
-                        </div>
-                        <div class="brand-tabs" role="tablist" aria-label="Pilih merek emas">
-                            <button class="brand-tab" id="tabANTAM" type="button" role="tab" aria-selected="true" aria-controls="brandPanel" data-brand="ANTAM">Antam</button>
-                            <button class="brand-tab" id="tabUBS" type="button" role="tab" aria-selected="false" aria-controls="brandPanel" data-brand="UBS" tabindex="-1">UBS</button>
-                        </div>
+                <div class="notice" id="dataNotice" role="status" hidden>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 10h2v5h-2v-5Zm0 6h2v2h-2v-2Zm1-14 10 19H2L12 2Zm0 4.3L5.4 19h13.2L12 6.3Z"/></svg>
+                    <span id="dataNoticeText"></span>
+                </div>
+
+                <div class="panel-error" id="latestError" role="alert" hidden>
+                    <div>
+                        <strong>Data terbaru belum dapat ditampilkan</strong>
+                        <p id="latestErrorText">Periksa koneksi, lalu coba lagi.</p>
                     </div>
+                    <button class="button compact-button" id="retryLatestButton" type="button">Coba lagi</button>
+                </div>
 
-                    <div class="notice" id="dataNotice" role="status" hidden>
-                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 7h2v2h-2V7Zm0 4h2v6h-2v-6Zm1-9 10 19H2L12 2Zm0 4.3L5.4 19h13.2L12 6.3Z"/></svg>
-                        <span id="dataNoticeText"></span>
-                    </div>
-
-                    <div class="panel-error" id="latestError" role="alert" hidden>
-                        <div>
-                            <strong>Data terbaru belum dapat ditampilkan</strong>
-                            <p id="latestErrorText">Periksa koneksi, lalu coba lagi.</p>
-                        </div>
-                        <button class="button compact-button" id="retryLatestButton" type="button">Coba lagi</button>
-                    </div>
-
-                    <div id="brandPanel" role="tabpanel" aria-labelledby="tabANTAM" aria-busy="true">
-                        <div class="summary-grid" id="summaryCards">
-                            <article class="summary-card"><span class="skeleton skeleton-label"></span><span class="skeleton skeleton-value"></span><span class="skeleton skeleton-note"></span></article>
-                            <article class="summary-card"><span class="skeleton skeleton-label"></span><span class="skeleton skeleton-value"></span><span class="skeleton skeleton-note"></span></article>
-                            <article class="summary-card"><span class="skeleton skeleton-label"></span><span class="skeleton skeleton-value"></span><span class="skeleton skeleton-note"></span></article>
+                <div id="brandPanel" role="tabpanel" aria-labelledby="tabANTAM" aria-busy="true" data-brand-theme="ANTAM">
+                    <section class="dashboard-card overview" aria-label="Ringkasan dan tren harga">
+                        <div class="summary" id="summaryCards">
+                            <div class="summary-item lead"><span class="skeleton skeleton-label"></span><span class="skeleton skeleton-value"></span></div>
+                            <div class="summary-item"><span class="skeleton skeleton-label"></span><span class="skeleton skeleton-note"></span></div>
+                            <div class="summary-item"><span class="skeleton skeleton-label"></span><span class="skeleton skeleton-note"></span></div>
                         </div>
 
-                        <div class="workspace-columns">
-                            <section class="price-section" aria-labelledby="denominationHeading">
-                                <div class="section-heading-row">
-                                    <div>
-                                        <h3 id="denominationHeading">Harga per pecahan</h3>
-                                        <p id="denominationSubtitle">Nilai sesuai tabel sumber resmi.</p>
-                                    </div>
-                                    <span class="record-count" id="denominationCount">— pecahan</span>
+                        <div class="chart-shell" id="chartShell" aria-busy="true">
+                            <div class="chart-header">
+                                <div>
+                                    <h2>Tren harga 1 gram</h2>
+                                    <p id="chartRange">Memuat…</p>
                                 </div>
-                                <div class="table-wrap">
-                                    <table class="data-table denomination-table responsive-cards">
-                                        <caption class="sr-only" id="denominationCaption">Daftar harga resmi per pecahan</caption>
-                                        <thead id="denominationHead">
-                                            <tr><th scope="col">Berat</th><th scope="col">Harga dasar</th><th scope="col">Harga + pajak</th></tr>
-                                        </thead>
-                                        <tbody id="denominationBody">
-                                            <tr><td colspan="3"><div class="table-loading"><span class="spinner" aria-hidden="true"></span>Memuat harga resmi…</div></td></tr>
-                                        </tbody>
-                                    </table>
+                                <div class="segmented" role="group" aria-label="Harga yang ditampilkan pada grafik">
+                                    <button type="button" data-metric="sell" aria-pressed="true">Harga beli</button>
+                                    <button type="button" data-metric="buyback" aria-pressed="false">Buyback</button>
+                                </div>
+                            </div>
+                            <div class="chart-plot" id="chartPlot" tabindex="0" role="group" aria-label="Grafik tren. Gunakan panah kiri dan kanan untuk membaca tiap titik.">
+                                <svg class="trend-chart" id="trendChart" role="img" aria-labelledby="trendChartTitle trendChartDescription">
+                                    <title id="trendChartTitle">Tren harga 1 gram</title>
+                                    <desc id="trendChartDescription">Grafik akan ditampilkan setelah riwayat dimuat.</desc>
+                                    <g id="chartGrid"></g>
+                                    <path id="chartArea" class="chart-area" d=""></path>
+                                    <path id="chartLine" class="chart-line" d=""></path>
+                                    <g id="chartPoints"></g>
+                                </svg>
+                                <p class="chart-empty" id="chartEmpty">Memuat tren harga…</p>
+                                <div class="chart-tooltip" id="chartTooltip" hidden><strong id="chartTooltipValue"></strong><span id="chartTooltipLabel"></span></div>
+                            </div>
+                        </div>
+                    </section>
+
+                    <div class="workspace-columns">
+                        <section class="dashboard-card price-section" aria-labelledby="denominationHeading">
+                            <div class="section-heading-row">
+                                <div>
+                                    <h2 id="denominationHeading">Harga per pecahan</h2>
+                                    <p id="denominationSubtitle">Nilai sesuai tabel sumber resmi.</p>
+                                </div>
+                                <span class="record-count" id="denominationCount">— pecahan</span>
+                            </div>
+                            <table class="data-table denomination-table">
+                                <caption class="sr-only" id="denominationCaption">Daftar harga resmi per pecahan</caption>
+                                <thead id="denominationHead">
+                                    <tr><th scope="col">Berat</th><th scope="col">Harga dasar</th><th scope="col">Harga + pajak</th><th scope="col" class="per-gram">Setara per gram</th></tr>
+                                </thead>
+                                <tbody id="denominationBody">
+                                    <tr><td colspan="4"><div class="table-loading"><span class="spinner" aria-hidden="true"></span>Memuat harga resmi…</div></td></tr>
+                                </tbody>
+                            </table>
+                        </section>
+
+                        <div class="side-column">
+                            <section class="dashboard-card comparison-section" aria-labelledby="comparisonHeading">
+                                <h2 id="comparisonHeading">Antam dan UBS, 1 gram</h2>
+                                <div id="comparisonGrid" aria-busy="true">
+                                    <div class="table-loading"><span class="spinner" aria-hidden="true"></span>Menyiapkan perbandingan…</div>
                                 </div>
                             </section>
 
-                            <aside class="source-detail" aria-labelledby="sourceDetailHeading">
-                                <div class="section-heading-row">
-                                    <div><h3 id="sourceDetailHeading">Detail sumber</h3><p>Identitas publikasi yang digunakan.</p></div>
-                                </div>
+                            <section class="dashboard-card source-detail" aria-labelledby="sourceDetailHeading">
+                                <h2 id="sourceDetailHeading">Detail sumber</h2>
                                 <dl class="metadata-list" id="sourceMetadata">
                                     <div><dt>Sumber</dt><dd><span class="skeleton skeleton-meta"></span></dd></div>
-                                    <div><dt>Publikasi harga beli pelanggan</dt><dd><span class="skeleton skeleton-meta"></span></dd></div>
-                                    <div><dt>Publikasi buyback</dt><dd><span class="skeleton skeleton-meta"></span></dd></div>
                                     <div><dt>Terakhir diambil</dt><dd><span class="skeleton skeleton-meta"></span></dd></div>
                                 </dl>
                                 <div class="source-links" id="sourceLinks"></div>
-                            </aside>
+                            </section>
                         </div>
                     </div>
-                </section>
-
-                <section class="dashboard-card comparison-section" aria-labelledby="comparisonHeading">
-                    <div class="section-heading-row">
-                        <div>
-                            <p class="section-kicker">Referensi lintas merek</p>
-                            <h2 id="comparisonHeading">Perbandingan harga 1 gram</h2>
-                            <p>Harga beli pelanggan mengikuti istilah dan komponen yang dipublikasikan masing-masing sumber.</p>
-                        </div>
-                    </div>
-                    <div class="comparison-grid" id="comparisonGrid" aria-busy="true">
-                        <div class="comparison-loading"><span class="spinner" aria-hidden="true"></span>Menyiapkan perbandingan…</div>
-                    </div>
-                </section>
+                </div>
 
                 <section class="dashboard-card history-section" id="historySection" aria-labelledby="historyHeading">
-                    <div class="section-heading-row history-heading">
+                    <div class="section-heading-row">
                         <div>
-                            <p class="section-kicker">Jejak pengambilan data</p>
                             <h2 id="historyHeading">Riwayat <span id="historyBrand">Antam</span></h2>
-                            <p>Grafik memakai harga beli pelanggan 1 gram pada halaman riwayat yang sedang dibuka.</p>
+                            <p>Setiap pengambilan data yang tersimpan, terbaru di atas.</p>
                         </div>
                         <span class="record-count" id="historyTotal">— data</span>
                     </div>
@@ -194,50 +188,32 @@
                         <button class="link-button" id="retryHistoryButton" type="button">Muat ulang</button>
                     </div>
 
-                    <div class="chart-shell" id="chartShell" aria-busy="true">
-                        <div class="chart-header">
-                            <div class="chart-legend"><span class="legend-line" aria-hidden="true"></span><span>Harga beli pelanggan 1 gram</span></div>
-                            <span id="chartRange">—</span>
-                        </div>
-                        <svg class="trend-chart" id="trendChart" viewBox="0 0 760 260" role="img" aria-labelledby="trendChartTitle trendChartDescription" preserveAspectRatio="none">
-                            <title id="trendChartTitle">Tren harga beli pelanggan 1 gram</title>
-                            <desc id="trendChartDescription">Grafik akan ditampilkan setelah riwayat dimuat.</desc>
-                            <g id="chartGrid"></g>
-                            <path id="chartArea" class="chart-area" d=""></path>
-                            <path id="chartLine" class="chart-line" d=""></path>
-                            <g id="chartPoints"></g>
-                        </svg>
-                    </div>
-
-                    <div class="table-wrap history-table-wrap">
-                        <table class="data-table history-table responsive-cards">
-                            <caption class="sr-only">Riwayat harga resmi dan waktu pengambilan data</caption>
-                            <thead>
-                                <tr>
-                                    <th scope="col">Diambil</th>
-                                    <th scope="col">Publikasi harga</th>
-                                    <th scope="col">Harga beli pelanggan 1 g</th>
-                                    <th scope="col">Buyback 1 g</th>
-                                    <th scope="col">Status</th>
-                                    <th scope="col"><span class="sr-only">Rincian</span></th>
-                                </tr>
-                            </thead>
-                            <tbody id="historyBody">
-                                <tr><td colspan="6"><div class="table-loading"><span class="spinner" aria-hidden="true"></span>Memuat riwayat…</div></td></tr>
-                            </tbody>
-                        </table>
-                    </div>
+                    <table class="data-table history-table">
+                        <caption class="sr-only">Riwayat harga resmi dan waktu pengambilan data</caption>
+                        <thead>
+                            <tr>
+                                <th scope="col">Diambil</th>
+                                <th scope="col">Publikasi harga</th>
+                                <th scope="col">Harga beli pelanggan 1 g</th>
+                                <th scope="col">Buyback 1 g</th>
+                                <th scope="col">Status</th>
+                                <th scope="col"><span class="sr-only">Rincian</span></th>
+                            </tr>
+                        </thead>
+                        <tbody id="historyBody">
+                            <tr><td colspan="6"><div class="table-loading"><span class="spinner" aria-hidden="true"></span>Memuat riwayat…</div></td></tr>
+                        </tbody>
+                    </table>
 
                     <nav class="pagination" id="historyPagination" aria-label="Halaman riwayat" hidden>
-                        <button class="button pagination-button" id="previousHistoryButton" type="button"><span aria-hidden="true">←</span> Sebelumnya</button>
+                        <button class="button secondary-button" id="previousHistoryButton" type="button">Sebelumnya</button>
                         <span id="historyPageLabel" aria-live="polite">Halaman 1</span>
-                        <button class="button pagination-button" id="nextHistoryButton" type="button">Berikutnya <span aria-hidden="true">→</span></button>
+                        <button class="button secondary-button" id="nextHistoryButton" type="button">Berikutnya</button>
                     </nav>
                 </section>
 
                 <footer class="page-footer">
                     <p>Data bersumber dari halaman publik Antam Logam Mulia dan UBS Lifestyle.</p>
-                    <a href="#mainContent">Kembali ke atas ↑</a>
                 </footer>
             </div>
         </main>
