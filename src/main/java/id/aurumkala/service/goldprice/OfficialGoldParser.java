@@ -9,6 +9,7 @@ import java.time.format.DateTimeFormatterBuilder;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -17,6 +18,7 @@ import java.util.regex.Pattern;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.springframework.stereotype.Component;
+import id.aurumkala.dto.goldprice.JewelryBuybackQuote;
 import id.aurumkala.dto.goldprice.OfficialGoldQuote;
 import id.aurumkala.dto.goldprice.OfficialGoldQuote.Denomination;
 import id.aurumkala.model.goldprice.OfficialGoldBrand;
@@ -30,7 +32,10 @@ public class OfficialGoldParser {
     private static final List<DateTimeFormatter> UBS_DATES = List.of(
             format("dd MMMM uuuu", Locale.ENGLISH), format("dd MMMM uuuu", Locale.forLanguageTag("id-ID")));
     private static final Pattern GALERI24_UPDATED = Pattern.compile("Diperbarui \\p{L}+, (.+)");
-    private static final DateTimeFormatter GALERI24_DATE = format("d MMMM uuuu", Locale.forLanguageTag("id-ID"));
+    private static final DateTimeFormatter INDONESIAN_DATE = format("d MMMM uuuu", Locale.forLanguageTag("id-ID"));
+    private static final Pattern JEWELRY_UPDATED = Pattern.compile("Terakhir diperba(?:ha)?rui (.+)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern JEWELRY_KARAT = Pattern.compile(
+            "^(?:Emas\\s+)?((?:[1-9]|1[0-9]|2[0-4])K\\+?)\\s*(?:\\([^)]*\\))?$", Pattern.CASE_INSENSITIVE);
     private static final Set<BigDecimal> ANTAM_WEIGHTS = weights(
             "0.5", "1", "2", "3", "5", "10", "25", "50", "100", "250", "500", "1000");
     private static final Set<BigDecimal> UBS_WEIGHTS = weights(
@@ -89,7 +94,7 @@ public class OfficialGoldParser {
             require(section.getAllElements().stream().anyMatch(e -> e.ownText().equals("Harga ANTAM")));
             var updated = section.getAllElements().stream().map(e -> GALERI24_UPDATED.matcher(e.ownText()))
                     .filter(java.util.regex.Matcher::matches).findFirst().orElseThrow();
-            LocalDate date = LocalDate.parse(updated.group(1).strip(), GALERI24_DATE);
+            LocalDate date = LocalDate.parse(updated.group(1).strip(), INDONESIAN_DATE);
             Element header = section.getAllElements().stream()
                     .filter(e -> e.children().eachText().equals(List.of("Berat", "Harga Jual", "Harga Buyback")))
                     .findFirst().orElseThrow();
@@ -150,6 +155,46 @@ public class OfficialGoldParser {
                     null, List.copyOf(prices));
         } catch (RuntimeException ex) {
             throw invalid("UBS", ex);
+        }
+    }
+
+    public JewelryBuybackQuote jakartaSignature(Document doc) {
+        try {
+            Element heading = doc.select("span").stream()
+                    .filter(span -> span.ownText().equalsIgnoreCase("Daftar Harga Buyback Hari Ini"))
+                    .findFirst().orElseThrow();
+            Element title = heading.parent();
+            var updated = title.children().eachText().stream().map(JEWELRY_UPDATED::matcher)
+                    .filter(java.util.regex.Matcher::matches).findFirst().orElseThrow();
+            LocalDate date = LocalDate.parse(updated.group(1).strip(), INDONESIAN_DATE);
+            Element table = title.nextElementSibling();
+            require(table != null);
+            var headers = table.getAllElements().stream()
+                    .filter(e -> e.children().eachText().equals(List.of("KARAT", "HARGA/GRAM")))
+                    .toList();
+            var prices = new LinkedHashMap<String, JewelryBuybackQuote.Price>();
+            for (Element header : headers) {
+                Element rows = header.nextElementSibling();
+                require(rows != null && rows.childrenSize() > 0);
+                for (Element row : rows.children()) {
+                    var cells = row.children();
+                    require(cells.size() == 2 && cells.get(1).text().startsWith("Rp"));
+                    Element label = cells.get(0);
+                    // Penerbit memuat label yang sama untuk layar kecil dan besar di sel pertama.
+                    Element firstLabel = label.firstElementChild();
+                    var karat = JEWELRY_KARAT.matcher(firstLabel == null ? label.text() : firstLabel.text());
+                    require(karat.matches());
+                    String category = karat.group(1).toUpperCase(Locale.ROOT);
+                    var price = new JewelryBuybackQuote.Price(category, rupiah(cells.get(1).text()));
+                    var previous = prices.putIfAbsent(category, price);
+                    require(previous == null || previous.equals(price));
+                }
+            }
+            require(prices.containsKey("18K") && prices.containsKey("22K"));
+            return new JewelryBuybackQuote("Jakarta Signature", OfficialGoldPageClient.JAKARTA_SIGNATURE,
+                    "IDR", date, List.copyOf(prices.values()));
+        } catch (RuntimeException ex) {
+            throw invalid("Jakarta Signature", ex);
         }
     }
 

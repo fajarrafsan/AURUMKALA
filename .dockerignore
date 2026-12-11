@@ -1,0 +1,7 @@
+*
+!pom.xml
+!src/
+!src/main/
+!src/main/**
+!deploy/
+!deploy/start.sh

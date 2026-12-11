@@ -15,8 +15,10 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.provisioning.InMemoryUserDetailsManager;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.web.cors.CorsConfigurationSource;
 
+import id.aurumkala.controller.goldprice.JewelryPushController;
 import id.aurumkala.security.CustomAccessDeniedHandler;
 
 @Configuration
@@ -36,8 +38,12 @@ public class SecurityConfig {
 
     @Bean
     SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+        var paths = PathPatternRequestMatcher.withDefaults();
+        var registerPush = paths.matcher(HttpMethod.PUT, JewelryPushController.PATH);
+        var removePush = paths.matcher(HttpMethod.DELETE, JewelryPushController.PATH);
         http
                 .cors(cors -> cors.configurationSource(corsConfigurationSource))
+                .csrf(csrf -> csrf.ignoringRequestMatchers(registerPush, removePush))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(
                                 "/", "/auth/login", "/css/**", "/js/**", "/images/**",
@@ -46,8 +52,10 @@ public class SecurityConfig {
                         .permitAll()
                         .requestMatchers(HttpMethod.GET,
                                 "/gold-price", "/gold-price/", "/gold-price/latest",
-                                "/gold-price/fetch-external", "/gold-price/history")
+                                "/gold-price/fetch-external", "/gold-price/history", "/gold-price/jewelry/buyback/latest",
+                                "/gold-price/jewelry/buyback/publications")
                         .permitAll()
+                        .requestMatchers(registerPush, removePush).permitAll()
                         .requestMatchers("/admin/**").hasRole("ADMIN")
                         .anyRequest().denyAll())
                 .formLogin(form -> form

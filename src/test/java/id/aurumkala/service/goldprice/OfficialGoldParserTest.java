@@ -11,6 +11,26 @@ import org.junit.jupiter.api.Test;
 class OfficialGoldParserTest {
     private final OfficialGoldParser parser = new OfficialGoldParser();
 
+    @Test
+    void jakartaSignatureUsesPublishedRupiahPerGramAndDeduplicatesResponsiveRows() throws Exception {
+        var quote = parser.jakartaSignature(fixture("jakarta-signature"));
+        assertThat(quote.publishedDate()).isEqualTo(LocalDate.of(2026, 12, 2));
+        assertThat(quote.prices()).extracting("karat").containsExactly("18K", "22K", "24K+");
+        assertThat(quote.prices().get(0).buybackPricePerGram()).isEqualByComparingTo("1500000");
+        assertThat(quote.prices().get(1).buybackPricePerGram()).isEqualByComparingTo("1850000");
+    }
+
+    @Test
+    void jakartaSignatureRejectsConflictingPricesAndIncompleteTables() throws Exception {
+        var conflicting = fixture("jakarta-signature");
+        conflicting.getElementsContainingOwnText("Rp 1.850.000").last().text("Rp 1.810.000");
+        assertThatThrownBy(() -> parser.jakartaSignature(conflicting)).isInstanceOf(GoldPriceUnavailableException.class);
+
+        var incomplete = fixture("jakarta-signature");
+        incomplete.getElementsContainingOwnText("Rp 1.850.000").forEach(cell -> cell.parent().remove());
+        assertThatThrownBy(() -> parser.jakartaSignature(incomplete)).isInstanceOf(GoldPriceUnavailableException.class);
+    }
+
     static Document fixture(String name) throws IOException {
         try (var input = OfficialGoldParserTest.class.getResourceAsStream("/official-gold/" + name + ".html")) {
             return Jsoup.parse(new String(input.readAllBytes(), StandardCharsets.UTF_8));

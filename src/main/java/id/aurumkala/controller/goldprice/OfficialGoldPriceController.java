@@ -28,6 +28,8 @@ public class OfficialGoldPriceController {
                 "latest", "/gold-price/latest?brand=ANTAM",
                 "antamGaleri24", "/gold-price/latest?brand=ANTAM_GALERI24",
                 "ubs", "/gold-price/latest?brand=UBS",
+                "jewelryBuyback", "/gold-price/jewelry/buyback/latest",
+                "jewelryPublications", "/gold-price/jewelry/buyback/publications?afterId=0",
                 "history", "/gold-price/history?brand=ANTAM&page=0&size=10",
                 "dashboard", "/admin/harga-emas",
                 "priceType", "official",

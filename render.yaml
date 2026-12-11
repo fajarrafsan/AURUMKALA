@@ -1,0 +1,38 @@
+services:
+  - type: web
+    name: aurumkala-dev
+    runtime: docker
+    branch: codex/render-dev
+    region: singapore
+    plan: free
+    healthCheckPath: /auth/login
+    autoDeployTrigger: commit
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: JAVA_TOOL_OPTIONS
+        value: "-XX:MaxRAMPercentage=45 -XX:+UseSerialGC -XX:ActiveProcessorCount=2"
+      - key: APP_ADMIN_PASSWORD
+        generateValue: true
+      - key: RENDER_POSTGRES_URL
+        fromDatabase:
+          name: aurumkala-dev-db
+          property: connectionString
+      - key: DATABASE_USERNAME
+        fromDatabase:
+          name: aurumkala-dev-db
+          property: user
+      - key: DATABASE_PASSWORD
+        fromDatabase:
+          name: aurumkala-dev-db
+          property: password
+
+databases:
+  - name: aurumkala-dev-db
+    plan: free
+    region: singapore
+    databaseName: aurumkala
+    user: aurumkala
+    ipAllowList: []

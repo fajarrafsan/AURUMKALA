@@ -8,8 +8,8 @@
     const BRANDS = Object.freeze(['ANTAM_GALERI24', 'UBS']);
     const BRAND_NAMES = Object.freeze({ ANTAM_GALERI24: 'Antam di Galeri 24', UBS: 'UBS' });
     const PRICE_NOTES = Object.freeze({
-        ANTAM_GALERI24: 'Harga toko Galeri 24, bukan harga dari Antam. Per gram dihitung dari harga beli.',
-        UBS: 'Sesuai publikasi UBS Lifestyle. Per gram dihitung dari harga beli.'
+        ANTAM_GALERI24: 'Harga dalam rupiah dari toko Galeri 24. Nilai per gram dihitung dari harga beli.',
+        UBS: 'Harga dalam rupiah dari UBS Lifestyle. Nilai per gram dihitung dari harga beli.'
     });
     const HISTORY_SIZE = 10;
     const TREND_SIZE = 90;
@@ -279,11 +279,42 @@
                 ? new URLSearchParams(this.window.location.search).get('brand')
                 : null;
             this.selectedBrand = normalizeBrand(urlBrand);
+            this.preparePriceLayout();
             this.bindEvents();
+            this.jewelryTools = globalScope.JewelryBuybackTools?.attach(this);
             this.updateBrandTabs();
             this.loadSelection();
             this.loadOtherBrands();
+            this.loadJewelry();
             return this;
+        }
+
+        preparePriceLayout() {
+            const summary = this.el('summaryCards');
+            const chart = this.el('chartShell');
+            const comparison = this.el('comparisonGrid')?.closest?.('.comparison-section');
+            // Halaman yang masih tersimpan di tab browser bisa memakai susunan HTML sebelumnya.
+            if (summary && chart && comparison && summary.parentElement === chart.parentElement) {
+                const overview = this.document.createElement('div');
+                overview.className = 'price-overview';
+                summary.before(overview);
+                overview.append(summary, comparison);
+                chart.classList.add('panel');
+                const heading = this.el('comparisonHeading');
+                if (heading) heading.textContent = 'Bandingkan harga 1 gram';
+            }
+
+            const unit = this.el('denominationSection')?.querySelector('.unit-note');
+            const excel = this.el('exportExcelButton');
+            const csv = this.el('exportCsvButton');
+            if (unit && excel && csv) {
+                const exports = this.document.createElement('div');
+                exports.className = 'export-actions';
+                exports.setAttribute('role', 'group');
+                exports.setAttribute('aria-label', 'Ekspor harga per pecahan');
+                unit.replaceWith(exports);
+                exports.append(excel, csv);
+            }
         }
 
         bindEvents() {
@@ -300,6 +331,7 @@
             this.el('exportExcelButton')?.addEventListener('click', () => this.exportFile('Excel'));
             this.el('exportCsvButton')?.addEventListener('click', () => this.exportFile('CSV'));
             this.el('retryLatestButton')?.addEventListener('click', () => this.loadSelection());
+            this.el('retryJewelryButton')?.addEventListener('click', () => this.loadJewelry());
             this.el('retryHistoryButton')?.addEventListener('click', () => {
                 this.loadHistory().catch(() => null);
                 if (!this.trendItems.length) this.loadTrend();
@@ -521,6 +553,61 @@
             return payload && Object.prototype.hasOwnProperty.call(payload, 'data') ? payload.data : payload;
         }
 
+        async loadJewelry() {
+            const container = this.el('jewelryPrices');
+            const notice = this.el('jewelryNotice');
+            const retry = this.el('retryJewelryButton');
+            if (!container || !notice || !retry || retry.disabled) return;
+
+            retry.disabled = true;
+            retry.textContent = 'Memuat…';
+            container.setAttribute('aria-busy', 'true');
+            try {
+                const data = await this.requestJson('/gold-price/jewelry/buyback/latest');
+                const quote = data?.quote;
+                if (quote?.currency !== 'IDR' || !Array.isArray(quote.prices)) {
+                    throw new Error('Format harga perhiasan belum dapat dibaca.');
+                }
+                const featured = ['22K', '18K'].map(karat => quote.prices.find(price => price.karat === karat));
+                if (featured.some(price => !price)) throw new Error('Harga 22K dan 18K belum tersedia.');
+                const others = quote.prices.filter(price => !featured.includes(price)).reverse();
+                const expanded = container.querySelector('details')?.open;
+                container.innerHTML = `
+                    <div class="jewelry-featured">
+                        ${featured.map(price => `<div class="jewelry-rate">
+                            <h3>${escapeHtml(price.karat)}</h3>
+                            <strong>${escapeHtml(formatMoney(price.buybackPricePerGram))}</strong>
+                            <span>per gram</span>
+                        </div>`).join('')}
+                    </div>
+                    <dl class="jewelry-dates">
+                        <div><dt>Publikasi sumber</dt><dd>${escapeHtml(formatDate(quote.publishedDate))}</dd></div>
+                        <div><dt>Data diambil</dt><dd>${escapeHtml(formatDateTime(data.fetchedAt))}</dd></div>
+                    </dl>
+                    ${others.length ? `<details class="jewelry-details"${expanded ? ' open' : ''}>
+                        <summary>Kadar lainnya</summary>
+                        <table class="data-table">
+                            <thead><tr><th scope="col">Kadar</th><th scope="col">Buyback per gram</th></tr></thead>
+                            <tbody>${others.map(price => `<tr>
+                                <td>${escapeHtml(price.karat)}</td>
+                                <td>${escapeHtml(formatMoney(price.buybackPricePerGram))}</td>
+                            </tr>`).join('')}</tbody>
+                        </table>
+                    </details>` : ''}`;
+                notice.textContent = data.fallback ? data.warning || 'Harga dari pengambilan terakhir.' : '';
+                notice.hidden = !notice.textContent;
+                this.jewelryTools?.setQuote(data);
+            } catch (error) {
+                if (!container.querySelector('.jewelry-featured')) container.textContent = '';
+                notice.textContent = error.message || 'Harga perhiasan belum dapat dimuat.';
+                notice.hidden = false;
+            } finally {
+                container.setAttribute('aria-busy', 'false');
+                retry.textContent = 'Muat ulang';
+                retry.disabled = false;
+            }
+        }
+
         async loadLatest(brand, options = {}) {
             const normalized = normalizeBrand(brand);
             try {
@@ -555,7 +642,9 @@
             const summary = this.el('summaryCards');
             if (summary) {
                 summary.innerHTML = '<div class="summary-item lead"><span class="skeleton skeleton-label"></span><span class="skeleton skeleton-value"></span></div>'
-                    + '<div class="summary-item"><span class="skeleton skeleton-label"></span><span class="skeleton skeleton-note"></span></div>'.repeat(2);
+                    + '<div class="summary-metrics">'
+                    + '<div class="summary-item"><span class="skeleton skeleton-label"></span><span class="skeleton skeleton-note"></span></div>'.repeat(2)
+                    + '</div>';
             }
             const body = this.el('denominationBody');
             if (body) body.innerHTML = '<tr><td colspan="4"><div class="table-loading"><span class="spinner" aria-hidden="true"></span>Memuat harga…</div></td></tr>';
@@ -576,7 +665,7 @@
             const error = this.el('latestError');
             if (error) error.hidden = true;
             this.renderNotice(data);
-            this.renderSummary(quote);
+            this.renderSummary(quote, data.fetchedAt);
             this.renderDenominations(quote);
             this.renderMetadata(data);
             this.setExportEnabled(true);
@@ -595,25 +684,36 @@
             text.textContent = message || '';
         }
 
-        renderSummary(quote) {
+        renderSummary(quote, fetchedAt) {
             const container = this.el('summaryCards');
             if (!container) return;
             const spread = priceSpread(quote);
             const sell = retailPrice(quote);
+            const differentBuybackDate = quote.buybackPublishedDate && quote.buybackPublishedDate !== quote.sellPublishedDate;
+            const spreadPercent = spread !== null && sell ? ` · ${formatPercent((spread / sell) * 100)} dari harga beli` : '';
             const items = [
-                ['Buyback', formatMoney(buybackPrice(quote)), `Publikasi ${formatDate(quote.buybackPublishedDate)}`],
-                ['Selisih beli dan buyback', formatMoney(spread), spread !== null && sell ? `${formatPercent((spread / sell) * 100)} dari harga beli` : '']
+                ['Buyback', formatMoney(buybackPrice(quote)), differentBuybackDate ? `Publikasi ${formatDate(quote.buybackPublishedDate)}` : 'Saat dijual kembali'],
+                ['Selisih', formatMoney(spread), `Harga beli − buyback${spreadPercent}`]
             ];
             container.innerHTML = `<div class="summary-item lead">
-                    <span class="summary-label">Harga beli pelanggan 1 gram</span>
+                    <div class="summary-heading">
+                        <span class="summary-label">Harga beli</span>
+                        <span class="summary-unit">Per 1 gram</span>
+                    </div>
                     <strong class="summary-value">${escapeHtml(formatMoney(sell))}</strong>
                     <span class="price-change" id="priceChange"></span>
-                    <span class="summary-note">Publikasi ${escapeHtml(formatDate(quote.sellPublishedDate))}</span>
-                </div>` + items.map(([label, value, note]) => `<div class="summary-item">
-                    <span class="summary-label">${escapeHtml(label)}</span>
-                    <strong class="summary-value">${escapeHtml(value)}</strong>
-                    <span class="summary-note">${escapeHtml(note)}</span>
-                </div>`).join('');
+                </div>
+                <div class="summary-metrics">
+                    ${items.map(([label, value, note]) => `<div class="summary-item">
+                        <span class="summary-label">${escapeHtml(label)}</span>
+                        <strong class="summary-value">${escapeHtml(value)}</strong>
+                        <span class="summary-note">${escapeHtml(note)}</span>
+                    </div>`).join('')}
+                </div>
+                <div class="summary-dates">
+                    <div><span>Publikasi harga beli</span><strong>${escapeHtml(formatDate(quote.sellPublishedDate))}</strong></div>
+                    <div><span>Data diambil</span><strong>${escapeHtml(formatDateTime(fetchedAt))}</strong></div>
+                </div>`;
             this.renderPriceChange();
         }
 
@@ -639,16 +739,17 @@
             const caption = this.el('denominationCaption');
             const subtitle = this.el('denominationSubtitle');
             const prices = Array.isArray(quote.prices) ? quote.prices : [];
-            if (caption) caption.textContent = `Daftar harga ${BRAND_NAMES[brand]} per pecahan`;
+            if (caption) caption.textContent = `Daftar harga ${BRAND_NAMES[brand]} per pecahan dalam rupiah`;
             if (subtitle) subtitle.textContent = PRICE_NOTES[brand];
             if (!body) return;
             body.innerHTML = prices.length ? prices.map(price => {
                 const weight = numberValue(price.weightGrams);
                 const retail = numberValue(price.sellPrice);
                 const perGram = weight && retail !== null ? formatAmount(retail / weight) : '—';
+                const mobilePerGram = weight !== 1 && perGram !== '—' ? `<small class="mobile-per-gram">${perGram}/g</small>` : '';
                 return `<tr>
                     <td><span class="weight-value">${escapeHtml(formatWeight(price.weightGrams))}</span></td>
-                    <td class="price-cell">${formatAmount(price.sellPrice)}</td>
+                    <td class="price-cell">${formatAmount(price.sellPrice)}${mobilePerGram}</td>
                     <td class="muted-cell">${formatAmount(price.buybackPrice)}</td>
                     <td class="muted-cell per-gram">${perGram}</td>
                 </tr>`;
@@ -669,9 +770,9 @@
                 ['Sumber', quote.sourceName],
                 ['Produk', productText(quote)],
                 ['Lokasi', quote.location],
-                ['Publikasi', formatDate(quote.sellPublishedDate)],
-                ['Buyback', buybackPublished],
-                ['Diambil', formatDateTime(data.fetchedAt)],
+                ['Publikasi harga beli', formatDate(quote.sellPublishedDate)],
+                ['Publikasi buyback', buybackPublished],
+                ['Data diambil', formatDateTime(data.fetchedAt)],
                 ['Pajak', 'Tidak dirinci']
             ].filter(([, value]) => value);
             const list = this.el('sourceMetadata');
@@ -712,9 +813,9 @@
                 return;
             }
             const state = data.fallback ? 'fallback' : data.cached ? 'cached' : 'fresh';
-            const status = statusText(data);
+            const status = data.fallback ? statusText(data) : 'Data tersedia';
             card.dataset.state = state;
-            card.innerHTML = `<span class="status-label">${escapeHtml(status)}</span><span class="status-time">, ${escapeHtml(formatDateTime(data.fetchedAt))}</span>`;
+            card.innerHTML = `<span class="status-label">${escapeHtml(status)}</span>`;
             const price = this.el(`tabPrice${brand}`);
             if (price) price.textContent = formatMoney(retailPrice(data.quote));
             this.updateAggregateSourceStatus();
@@ -782,15 +883,25 @@
 
             const antamName = BRAND_NAMES.ANTAM_GALERI24;
             const [antamSell, ubsSell] = quotes.map(quote => (quote ? retailPrice(quote) : null));
-            let result = '';
             const [antamDate, ubsDate] = quotes.map(quote => quote?.sellPublishedDate);
-            if (antamSell !== null && ubsSell !== null && antamDate !== ubsDate) {
-                result = `Tanggal publikasi berbeda: ${antamName} ${formatDate(antamDate)}, UBS ${formatDate(ubsDate)}. Harga belum dapat dibandingkan langsung.`;
-            } else if (antamSell !== null && ubsSell !== null) {
-                const gap = antamSell - ubsSell;
-                result = gap === 0
-                    ? `Harga beli ${antamName} dan UBS sama.`
-                    : `Harga beli ${gap > 0 ? 'UBS' : antamName} lebih rendah ${formatMoney(Math.abs(gap))}.`;
+            let result = '';
+            let tone = 'neutral';
+            if (antamSell !== null && ubsSell !== null) {
+                if (!antamDate || !ubsDate) {
+                    result = 'Kesimpulan harga beli membutuhkan tanggal publikasi kedua sumber.';
+                    tone = 'warning';
+                } else if (antamDate !== ubsDate) {
+                    result = 'Tanggal publikasi berbeda. Kesimpulan harga beli berlaku saat tanggalnya sama.';
+                    tone = 'warning';
+                } else if (BRANDS.some(brand => this.sourceErrors[brand] || this.latestByBrand[brand]?.fallback)) {
+                    result = 'Kesimpulan harga beli menunggu pembaruan dari kedua sumber.';
+                    tone = 'warning';
+                } else {
+                    const gap = antamSell - ubsSell;
+                    result = gap === 0
+                        ? `Harga beli ${antamName} dan UBS sama.`
+                        : `Harga beli ${gap > 0 ? 'UBS' : antamName} lebih rendah ${formatMoney(Math.abs(gap))}.`;
+                }
             }
 
             const states = BRANDS.map((brand, index) => {
@@ -808,12 +919,14 @@
                 return '';
             }).join('');
 
-            container.innerHTML = `${result ? `<p class="comparison-result">${escapeHtml(result)}</p>` : ''}
+            const dateLabel = date => date ? `<small class="comparison-date">${escapeHtml(formatDate(date))}</small>` : '';
+            container.innerHTML = `
                 <table class="comparison-table">
-                    <thead><tr><th scope="col"><span class="sr-only">Harga</span></th><th scope="col"><span class="brand-key galeri24">Antam (Galeri 24)</span></th><th scope="col"><span class="brand-key ubs">UBS</span></th></tr></thead>
+                    <thead><tr><th scope="col">Sumber</th><th scope="col"><span class="brand-key galeri24">Antam<span class="comparison-retailer"> (Galeri 24)</span></span>${dateLabel(antamDate)}</th><th scope="col"><span class="brand-key ubs">UBS</span>${dateLabel(ubsDate)}</th></tr></thead>
                     <tbody>${row('Harga beli', retailPrice)}${row('Buyback', buybackPrice)}${row('Selisih', priceSpread)}</tbody>
                 </table>
-                <p class="comparison-basis">Harga Antam adalah harga toko Galeri 24. Kedua sumber tidak merinci pajak.</p>${states}`;
+                ${result ? `<p class="comparison-result" data-tone="${tone}">${escapeHtml(result)}</p>` : ''}
+                <p class="comparison-basis">Antam memakai harga toko Galeri 24.</p>${states}`;
         }
 
         setHistoryLoading({ keepTrend = false } = {}) {
@@ -1120,13 +1233,14 @@
         async refreshSelected() {
             const button = this.el('refreshButton');
             const label = button?.querySelector('span');
+            const idleLabel = label?.textContent || 'Perbarui harga';
             const brand = this.selectedBrand;
             const version = this.selectionVersion;
             if (button) {
                 button.disabled = true;
                 button.classList.add('refreshing');
             }
-            if (label) label.textContent = 'Menyinkronkan…';
+            if (label) label.textContent = 'Memperbarui…';
             try {
                 const data = await this.requestJson(`${this.refreshEndpoint}?brand=${encodeURIComponent(brand)}`, {
                     method: 'POST',
@@ -1159,7 +1273,7 @@
                     button.disabled = false;
                     button.classList.remove('refreshing');
                 }
-                if (label) label.textContent = 'Sinkronkan data';
+                if (label) label.textContent = idleLabel;
             }
         }
 

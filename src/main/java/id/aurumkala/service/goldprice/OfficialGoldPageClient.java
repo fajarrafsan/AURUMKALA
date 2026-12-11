@@ -11,9 +11,10 @@ public class OfficialGoldPageClient {
     public static final String ANTAM_BUYBACK = "https://www.logammulia.com/id/sell/gold";
     public static final String GALERI24 = "https://galeri24.co.id/harga-emas";
     public static final String UBS = "https://ubslifestyle.com/harga-buyback-hari-ini/";
+    public static final String JAKARTA_SIGNATURE = "https://www.jakartasignature.com/id/daily-buyback-price";
 
     public Document get(String url) {
-        if (!java.util.Set.of(ANTAM_SELL, ANTAM_BUYBACK, GALERI24, UBS).contains(url)) {
+        if (!java.util.Set.of(ANTAM_SELL, ANTAM_BUYBACK, GALERI24, UBS, JAKARTA_SIGNATURE).contains(url)) {
             throw new IllegalArgumentException("Sumber harga tidak diizinkan");
         }
         try {

@@ -12,9 +12,10 @@ Fitur utama:
 
 - harga terbaru per merek dan pecahan;
 - harga buyback sesuai data yang diterbitkan sumber;
+- harga buyback per gram, kalkulator berat, dan target harga perhiasan dari Jakarta Signature;
 - cache agar situs sumber tidak dipanggil berlebihan;
 - riwayat snapshot di database;
-- pembaruan otomatis Senin–Sabtu;
+- pembaruan otomatis harga batangan Senin–Sabtu dan pemantauan buyback perhiasan setiap hari;
 - sinkronisasi manual dari dashboard admin;
 - ekspor Excel dan CSV, serta dokumentasi OpenAPI.
 
@@ -48,6 +49,34 @@ API publik memang akan dipakai oleh frontend dari domain lain.
 
 Rincian endpoint, arti harga, cache, dan jadwal tersedia di
 [`docs/gold-price-api.md`](docs/gold-price-api.md).
+
+Di menu **Perhiasan**, pilih kadar dan masukkan berat dalam gram untuk
+menghitung estimasi buyback. Simpan target rupiah per gram untuk mengetahui
+kapan publikasi berikutnya mencapai target. Target tersimpan di browser ini.
+Dashboard memeriksa target saat terbuka dan saat dibuka kembali. Jika browser
+mendukung notifikasi dan Anda memberi izin, pemberitahuan juga muncul di
+perangkat saat dashboard memeriksa target.
+
+## Hosting dev di Render
+
+Blueprint di [render.yaml](render.yaml) membangun backend dari branch
+`codex/render-dev` sebagai Web Service Docker dan membuat PostgreSQL di
+region Singapura. Keduanya memakai paket Free. Render mengisi
+`APP_ADMIN_PASSWORD` dengan kata sandi acak yang dapat diperiksa di tab
+**Environment** pada layanan. Basis data hanya dapat diakses melalui jaringan
+internal Render dan mulai dengan riwayat kosong.
+
+Pakai URL HTTPS Web Service sebagai `EXPO_PUBLIC_AURUMKALA_API_URL`
+ketika membangun APK. Render Free tidur setelah 15 menit tanpa trafik.
+PostgreSQL Free berlaku 30 hari. [Batas paket Free](https://render.com/docs/free)
+
+## Aplikasi mobile
+
+Aplikasi React Native untuk Android dan iOS ada di folder
+[`AURUMKALA-MOBILE`](../AURUMKALA-MOBILE/README.md), sejajar dengan folder backend.
+Aplikasi memakai API Spring Boot untuk memantau harga, membuka riwayat, dan
+mengekspor harga per pecahan. Panduan mobile menjelaskan cara menyambungkan
+emulator atau ponsel ke backend.
 
 ## Pengujian
 

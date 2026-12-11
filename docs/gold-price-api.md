@@ -13,6 +13,10 @@ mengikuti pecahan dan istilah yang digunakan masing-masing penerbit.
 - `GET /gold-price/latest?brand=UBS`: data resmi UBS terbaru.
 - `GET /gold-price/fetch-external?brand=ANTAM`: alias untuk data terbaru.
 - `GET /gold-price/history?brand=ANTAM&page=0&size=10`: riwayat snapshot.
+- `GET /gold-price/jewelry/buyback/latest`: harga buyback per gram untuk
+  setiap kadar perhiasan yang dipublikasikan Jakarta Signature.
+- `GET /gold-price/jewelry/buyback/publications?afterId=0`: perubahan harga yang
+  sudah dicatat, untuk memeriksa target buyback yang disimpan di perangkat.
 - `POST /admin/api/gold-price/refresh?brand=UBS`: sinkronisasi manual dari
   sesi admin.
 
@@ -33,6 +37,72 @@ Semua respons memakai bentuk:
 Data terbaru berisi `quote`, `fetchedAt`, `cached`, `fallback`, dan
 `warning`. Riwayat berisi `content`, `page`, `size`, `totalPages`, dan
 `totalElements`.
+
+## Harga buyback perhiasan
+
+Endpoint publik `GET /gold-price/jewelry/buyback/latest` memakai bentuk respons
+yang sama dengan harga terbaru. `quote` memuat `sourceName`, `sourceUrl`,
+`currency` (`IDR`), `publishedDate` (tanggal sumber dengan format
+`YYYY-MM-DD`), dan `prices`. Setiap baris harga berisi kategori `karat`
+seperti `22K` atau `18K` dan angka `buybackPricePerGram` dalam rupiah. Ini
+adalah harga per gram saat menjual kembali perhiasan ke penerbit.
+
+Data dibaca dari [publikasi Jakarta Signature](https://www.jakartasignature.com/id/daily-buyback-price).
+Respons terbaru juga memuat `snapshotId`, ID versi harga yang dapat digunakan
+sebagai titik awal target. Backend memeriksa sumber sesuai masa cache harga
+resmi (15 menit secara bawaan) ketika penjadwal aktif. Perubahan tanggal atau
+harga per gram disimpan di database. Saat sumber gagal diakses, API bisa
+mengembalikan harga tersimpan dengan `fallback: true` dan `warning`. Jika belum
+ada harga tersimpan, API merespons HTTP 503 dengan `success: false`.
+
+`publications` mengembalikan `data.items` yang berisi `id`, `publishedDate`, dan
+`prices` untuk setiap versi yang ID-nya lebih besar daripada `afterId`, dari
+yang terlama. `afterId` adalah bilangan bulat nonnegatif. Tiap halaman memuat
+maksimal 100 versi. Selama `hasMore` bernilai `true`, gunakan ID item terakhir
+sebagai `afterId` berikutnya. Permintaan ini membaca database dan tetap dapat
+mengembalikan publikasi yang sebelumnya sudah dicatat saat sumber sedang gagal.
+Target menggunakan ID terbaru saat disimpan dan tercapai sekali ketika harga
+per gram pada publikasi berikutnya mencapai atau melebihi nominal target.
+
+### Push notifikasi mobile
+
+`PUT /gold-price/jewelry/buyback/push/subscription` menyimpan token Expo dan
+mengganti daftar target untuk satu instalasi aplikasi. `DELETE` pada URL yang
+sama menghapus pendaftaran dan menghentikan pengiriman berikutnya. Kedua
+permintaan memakai `Authorization: Bearer <UUID-instalasi>`. Aplikasi membuat
+dan menyimpan UUID acak di perangkat. Backend memakai hash UUID sebagai ID dan
+tidak mengembalikan token maupun UUID dalam respons.
+
+```json
+{
+  "expoPushToken": "ExpoPushToken[contoh-token-hanya-ilustrasi]",
+  "targets": [
+    {
+      "armId": "9ed6f7b2-9c12-4c8d-b156-3f063cdd5065",
+      "karat": "22K",
+      "pricePerGram": 2000000,
+      "afterId": 1,
+      "completed": false
+    }
+  ]
+}
+```
+
+Gunakan UUID `armId` yang baru setiap kali membuat atau mengganti target.
+Pengiriman ulang `armId` yang sama mempertahankan posisi pemeriksaan dan
+status pengiriman di backend. `completed: true` mempertahankan target yang
+sudah didaftarkan tanpa memulai target lama yang telah tercapai di aplikasi.
+Daftar boleh kosong dan menerima paling banyak 32 kadar yang berbeda.
+Respons sukses menggunakan `data.registered` dan status HTTP 200. UUID yang
+hilang atau salah menghasilkan 401, data yang salah 400, token yang sudah
+terpakai 409, serta layanan push yang belum aktif 503.
+
+`JEWELRY_PUSH_ENABLED=true` mengaktifkan pendaftaran dan pengiriman push.
+Backend memantau publikasi yang tersimpan dan mengirim pemberitahuan melalui
+Expo ketika sebuah target tercapai. Aktifkan juga penjadwal harga agar
+publikasi Jakarta Signature terus diperiksa saat aplikasi tutup. Jika fitur
+Enhanced Security dinyalakan pada proyek Expo, atur `EXPO_PUSH_ACCESS_TOKEN`
+di backend untuk mengautentikasi permintaan ke Expo.
 
 ## Sumber dan arti nilai
 

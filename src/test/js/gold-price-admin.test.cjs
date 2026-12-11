@@ -511,13 +511,19 @@ test('comparison names the cheaper brand only when both prices share a publicati
     dashboard.latestByBrand.UBS = officialResponse(ubsQuote({ sellPublishedDate: '2026-12-08' }));
     dashboard.renderComparison();
     assert.match(comparison.innerHTML, /Harga beli UBS lebih rendah/);
-    assert.match(comparison.innerHTML, /Antam \(Galeri 24\)/);
+    assert.match(comparison.innerHTML.replace(/<[^>]*>/g, ''), /Antam \(Galeri 24\)/);
     assert.match(comparison.innerHTML, /harga toko Galeri 24/);
 
     dashboard.latestByBrand.UBS = officialResponse(ubsQuote({ sellPublishedDate: '2026-12-07' }));
     dashboard.renderComparison();
     assert.doesNotMatch(comparison.innerHTML, /lebih rendah/);
     assert.match(comparison.innerHTML, /Tanggal publikasi berbeda/);
+
+    dashboard.latestByBrand.ANTAM_GALERI24 = officialResponse(galeri24Quote({ sellPublishedDate: null }));
+    dashboard.latestByBrand.UBS = officialResponse(ubsQuote({ sellPublishedDate: null }));
+    dashboard.renderComparison();
+    assert.doesNotMatch(comparison.innerHTML, /lebih rendah/);
+    assert.match(comparison.innerHTML, /membutuhkan tanggal publikasi/);
 });
 
 test('Galeri 24 uses the published shop price and buyback', () => {
@@ -538,10 +544,10 @@ test('source details skip what the publisher does not state instead of showing t
     const links = element();
     const dashboard = new OfficialGoldDashboard({ document: documentWith({ sourceMetadata: list, sourceLinks: links }) });
     dashboard.renderMetadata(officialResponse(galeri24Quote({ productSeries: 'Emas batangan Antam', buybackPublishedDate: '2026-12-08' })));
-    assert.doesNotMatch(list.innerHTML, /IDR|Lokasi|Tidak dicantumkan|<dt>Buyback/);
+    assert.doesNotMatch(list.innerHTML, /IDR|Lokasi|Tidak dicantumkan|<dt>Publikasi buyback/);
     assert.match(list.innerHTML, /<dd>Emas batangan Antam<\/dd>/);
 
     dashboard.renderMetadata(officialResponse(ubsQuote({ productSeries: 'Classic', purity: '999.9', sellPublishedDate: '2026-09-06', buybackPublishedDate: '2026-09-05' })));
     assert.match(list.innerHTML, /Classic, kadar 999\.9/);
-    assert.match(list.innerHTML, /<dt>Buyback<\/dt><dd>5 Sep 2026/);
+    assert.match(list.innerHTML, /<dt>Publikasi buyback<\/dt><dd>5 Sep 2026/);
 });
