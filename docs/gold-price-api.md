@@ -93,9 +93,14 @@ Pengiriman ulang `armId` yang sama mempertahankan posisi pemeriksaan dan
 status pengiriman di backend. `completed: true` mempertahankan target yang
 sudah didaftarkan tanpa memulai target lama yang telah tercapai di aplikasi.
 Daftar boleh kosong dan menerima paling banyak 32 kadar yang berbeda.
+Kadar yang diterima adalah `1K` sampai `24K`, boleh berakhiran `+` seperti
+`24K+`. Isi permintaan paling besar 16 KB. Token yang sudah terdaftar pada instalasi lama, misalnya
+setelah aplikasi dipasang ulang, dipindahkan ke instalasi yang baru.
 Respons sukses menggunakan `data.registered` dan status HTTP 200. UUID yang
-hilang atau salah menghasilkan 401, data yang salah 400, token yang sudah
-terpakai 409, serta layanan push yang belum aktif 503.
+hilang atau salah menghasilkan 401, data yang salah 400, permintaan tanpa
+`Content-Length` 411, isi yang terlalu besar 413, serta layanan push yang belum
+aktif 503. Status 409 berarti pendaftaran yang sama sedang diproses; ulangi
+beberapa saat lagi.
 
 `JEWELRY_PUSH_ENABLED=true` mengaktifkan pendaftaran dan pengiriman push.
 Backend memantau publikasi yang tersimpan dan mengirim pemberitahuan melalui

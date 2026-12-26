@@ -11,6 +11,7 @@ const {
     retailPrice,
     buybackPrice,
     priceChange,
+    publicationRuns,
     niceScale,
     buildCsv,
     buildExcel,
@@ -84,6 +85,8 @@ function element(overrides = {}) {
         },
         setAttribute(name, value) { this[name] = String(value); },
         querySelector() { return null; },
+        querySelectorAll() { return []; },
+        contains() { return false; },
         ...overrides
     };
 }
@@ -242,7 +245,7 @@ test('admin refresh posts to the protected endpoint with AJAX and same-origin he
     assert.equal(calls[0].options.headers['X-CSRF-TOKEN'], 'test-csrf-token');
     assert.equal(calls[1].url, '/gold-price/history?brand=UBS&page=0&size=10');
     assert.deepEqual(toasts.at(-1), {
-        message: 'Data UBS berhasil disinkronkan.',
+        message: 'Harga UBS berhasil diperbarui.',
         type: 'success'
     });
 });
@@ -289,7 +292,7 @@ test('failed refresh reports an error toast and restores the action state', asyn
     await dashboard.refreshSelected();
 
     assert.deepEqual(toasts, [{ message: 'Sumber resmi sedang tidak tersedia', type: 'error' }]);
-    assert.equal(refreshButton.disabled, false);
+    assert.equal(refreshButton['aria-disabled'], 'false');
     assert.equal(refreshButton.classList.contains('refreshing'), false);
     assert.equal(refreshLabel.textContent, 'Sinkronkan data');
 });
@@ -316,7 +319,7 @@ test('fallback refresh uses a warning status instead of claiming a fresh synchro
         message: 'Sumber Antam di Galeri 24 belum dapat dihubungi. Salinan terakhir tetap ditampilkan.',
         type: 'warning'
     }]);
-    assert.match(announcements.at(-1), /belum menghasilkan data baru/i);
+    assert.deepEqual(announcements, [], 'toast sudah dibacakan pembaca layar, jadi tidak diumumkan dua kali');
 });
 
 test('history loading clears the previous brand chart and total before requesting new data', () => {
@@ -405,15 +408,254 @@ test('aggregate source indicator follows available, fallback, and error states',
     assert.match(text.textContent, /Galeri 24/);
 });
 
-test('history rows use customer-buy wording and distinguish saved data from fallback', () => {
-    const dashboard = new OfficialGoldDashboard({ document: null, fetch: async () => { throw new Error('unused'); } });
-    const savedRow = dashboard.historyRow(officialResponse(ubsQuote(), { cached: true }));
-    const fallbackRow = dashboard.historyRow(officialResponse(ubsQuote(), { fallback: true }));
+function fetched(quote, fetchedAt) {
+    return officialResponse(quote, { fetchedAt, cached: true });
+}
 
-    assert.match(savedRow, /data-label="Harga beli pelanggan 1 g"/);
-    assert.match(savedRow, />Tersimpan<\/span>/);
-    assert.doesNotMatch(savedRow, />Cache<\/span>/);
-    assert.match(fallbackRow, />Salinan terakhir<\/span>/);
+function published(date, price, buyback = 1980000) {
+    return ubsQuote({
+        sellPublishedDate: date,
+        buybackPublishedDate: date,
+        prices: [{ weightGrams: 1, sellPrice: price, sellPriceWithTax: null, buybackPrice: buyback }]
+    });
+}
+
+test('history groups repeated fetches of one publication and compares it with the one before', () => {
+    const items = [
+        fetched(published('2026-12-26', 2276900), '2026-12-26T06:47:00Z'),
+        fetched(published('2026-12-26', 2276900), '2026-12-26T06:05:00Z'),
+        fetched(published('2026-12-12', 2340400), '2026-12-12T05:48:00Z')
+    ];
+    const runs = publicationRuns(items, quote => quote.sellPublishedDate);
+    assert.deepEqual(runs.map(run => run.count), [2, 1]);
+    assert.equal(runs[0].firstFetchedAt, '2026-12-26T06:05:00Z');
+    assert.equal(runs[0].lastFetchedAt, '2026-12-26T06:47:00Z');
+
+    const body = element();
+    const more = element();
+    const dashboard = new OfficialGoldDashboard({
+        document: documentWith({ publicationBody: body, morePublicationsButton: more }),
+        fetch: async () => { throw new Error('unused'); }
+    });
+    dashboard.selectedBrand = 'UBS';
+    dashboard.renderTrend(items);
+    assert.equal(body.innerHTML.match(/data-label="Publikasi"/g).length, 2);
+    assert.match(body.innerHTML, /data-direction="down">Turun Rp\s63\.500</);
+    assert.match(body.innerHTML, /terakhir dari 2 pengambilan/);
+    assert.equal(more.hidden, true);
+});
+
+test('a price that returns to an earlier value is a new publication, not merged with the old one', () => {
+    const items = [published('2026-12-03', 100), published('2026-12-02', 200), published('2026-12-01', 100)]
+        .map(quote => fetched(quote, `${quote.sellPublishedDate}T03:00:00Z`));
+    assert.equal(publicationRuns(items, quote => String(retailPrice(quote))).length, 3);
+});
+
+test('older publications stay behind a button until asked for', () => {
+    const body = element();
+    const more = element();
+    const dashboard = new OfficialGoldDashboard({
+        document: documentWith({ publicationBody: body, morePublicationsButton: more }),
+        fetch: async () => { throw new Error('unused'); }
+    });
+    dashboard.renderTrend(Array.from({ length: 13 }, (_, index) =>
+        fetched(published(`2026-12-${String(25 - index).padStart(2, '0')}`, 2300000 + index), '2026-12-25T03:00:00Z')));
+    assert.equal(body.innerHTML.match(/data-label="Publikasi"/g).length, 10);
+    assert.equal(more.hidden, false);
+    assert.match(more.textContent, /3 publikasi/);
+
+    dashboard.expandPublications();
+    assert.equal(body.innerHTML.match(/data-label="Publikasi"/g).length, 13);
+    assert.equal(more.hidden, true);
+});
+
+test('chart draws one point per publication, labels publication dates, and dashes a long gap', () => {
+    const elements = Object.fromEntries(['chartGrid', 'chartArea', 'chartLine', 'chartGapLine', 'chartDots', 'chartNote',
+        'chartRange', 'chartEmpty', 'chartPoints', 'chartTooltip', 'chartTooltipValue', 'chartTooltipLabel', 'chartTooltipMeta']
+        .map(id => [id, element({ style: {} })]));
+    elements.chartPlot = element({ clientWidth: 600, clientHeight: 300 });
+    const dashboard = new OfficialGoldDashboard({
+        document: documentWith(elements),
+        fetch: async () => { throw new Error('unused'); }
+    });
+    dashboard.renderChart([
+        fetched(published('2026-12-26', 2276900), '2026-12-26T06:47:00Z'),
+        fetched(published('2026-12-26', 2276900), '2026-12-26T06:05:00Z'),
+        // Diambil dini hari 12 Des untuk publikasi 11 Des: label harus memakai tanggal publikasi.
+        fetched(published('2026-12-11', 2310000), '2026-12-11T19:00:00Z'),
+        fetched(published('2026-12-10', 2340000), '2026-12-10T05:00:00Z')
+    ]);
+
+    assert.equal(dashboard.chartModel.points.length, 3);
+    assert.equal(elements.chartDots.innerHTML.match(/<circle/g).length, 3);
+    assert.equal(elements.chartLine.d.match(/L/g).length, 1);
+    assert.equal(elements.chartGapLine.d.match(/L/g).length, 1);
+    assert.equal(elements.chartNote.hidden, false);
+    assert.match(elements.chartGrid.innerHTML, />11 Des</);
+    assert.match(elements.chartGrid.innerHTML, />14 hari/);
+    assert.match(elements.chartRange.textContent, /^3 publikasi terakhir/);
+
+    dashboard.showChartPoint(1);
+    assert.equal(elements.chartTooltipLabel.textContent, 'Publikasi 11 Des 2026');
+    assert.match(elements.chartTooltipMeta.textContent, /^diambil 12 Des 2026, 02\.00 WIB/);
+});
+
+test('a lost connection is explained in Indonesian instead of the browser message', async () => {
+    const dashboard = new OfficialGoldDashboard({
+        document: null,
+        window: null,
+        fetch: async () => { throw new TypeError('Failed to fetch'); }
+    });
+    await assert.rejects(dashboard.requestJson('/gold-price/latest'), /Server belum dapat dihubungi/);
+});
+
+test('comparison leaves the waiting state when the second source fails after the first', async () => {
+    const comparison = element();
+    const dashboard = new OfficialGoldDashboard({
+        document: documentWith({ comparisonGrid: comparison }),
+        window: null,
+        fetch: async url => {
+            if (url.includes('UBS')) return ok(officialResponse(ubsQuote()));
+            throw new Error('Galeri 24 belum dapat dihubungi');
+        }
+    });
+    await dashboard.loadLatest('UBS', { render: false });
+    assert.match(comparison.innerHTML, /Menunggu harga Antam di Galeri 24/);
+
+    await assert.rejects(dashboard.loadLatest('ANTAM_GALERI24', { render: true }));
+    assert.equal(comparison['aria-busy'], 'false');
+    assert.doesNotMatch(comparison.innerHTML, /Menunggu/);
+    assert.match(comparison.innerHTML, /Galeri 24 belum dapat dihubungi/);
+});
+
+test('an expired admin session asks to log in and does not blame the price source', async () => {
+    const elements = { dataNotice: element({ hidden: true }), dataNoticeText: element(), dataNoticeLogin: element({ hidden: true }), sourceStatusUBS: element() };
+    const toasts = [];
+    const dashboard = new OfficialGoldDashboard({
+        document: documentWith(elements),
+        window: null,
+        fetch: async () => ({ ok: false, status: 403, json: async () => ({ success: false, message: 'Akses admin diperlukan.' }) })
+    });
+    dashboard.selectedBrand = 'UBS';
+    dashboard.showToast = message => toasts.push(message);
+    await dashboard.refreshSelected();
+
+    assert.equal(dashboard.sourceErrors.UBS, null);
+    assert.equal(elements.dataNotice.hidden, false);
+    assert.match(elements.dataNoticeText.textContent, /Sesi admin berakhir/);
+    assert.equal(elements.dataNoticeLogin.hidden, false);
+    assert.deepEqual(toasts, []);
+
+    dashboard.renderNotice(officialResponse(ubsQuote()));
+    assert.equal(elements.dataNotice.hidden, true);
+    assert.equal(elements.dataNoticeLogin.hidden, true);
+});
+
+test('history offers a retry when only the trend fails, until the trend loads', async () => {
+    const elements = { historyError: element({ hidden: true }), historyErrorText: element(), publicationBody: element(), historyBody: element() };
+    let failTrend = true;
+    const dashboard = new OfficialGoldDashboard({
+        document: documentWith(elements),
+        window: null,
+        fetch: async url => {
+            if (url.includes('size=90') && failTrend) throw new Error('Riwayat sedang tidak tersedia');
+            return ok({ content: [officialResponse(galeri24Quote())], page: 0, totalPages: 1, totalElements: 1 });
+        }
+    });
+    await dashboard.loadTrend();
+    await dashboard.loadHistory();
+    assert.equal(elements.historyError.hidden, false, 'log yang berhasil tidak menyembunyikan galat grafik');
+    assert.equal(elements.historyErrorText.textContent, 'Riwayat sedang tidak tersedia');
+
+    failTrend = false;
+    await dashboard.loadTrend();
+    assert.equal(elements.historyError.hidden, true);
+});
+
+test('coming back to the page keeps the history on screen when nothing new was published', async () => {
+    let writes = 0;
+    const body = element();
+    let html = '';
+    Object.defineProperty(body, 'innerHTML', { get: () => html, set: value => { html = value; writes += 1; } });
+    const items = [fetched(published('2026-12-12', 2340400), '2026-12-12T05:48:00Z')];
+    const dashboard = new OfficialGoldDashboard({
+        document: documentWith({ publicationBody: body }),
+        window: null,
+        fetch: async url => url.startsWith('/gold-price/latest')
+            ? ok(officialResponse(url.includes('UBS') ? ubsQuote() : galeri24Quote()))
+            : ok({ content: items, page: 0, totalPages: 1, totalElements: 1 })
+    });
+    await dashboard.loadSelection();
+    const afterFirstLoad = writes;
+    await dashboard.loadSelection();
+    assert.equal(writes, afterFirstLoad);
+});
+
+test('the other source card still gets its price change when its trend was interrupted', async () => {
+    const calls = [];
+    const dashboard = new OfficialGoldDashboard({
+        document: null,
+        window: null,
+        fetch: async url => { calls.push(url); return ok({ content: [] }); }
+    });
+    dashboard.latestByBrand.UBS = officialResponse(ubsQuote());
+    dashboard.receivedAt.UBS = Date.now();
+    await dashboard.loadInBackground('UBS');
+    assert.deepEqual(calls, ['/gold-price/history?brand=UBS&page=0&size=90']);
+});
+
+test('a source that never loaded stops looking like it is still loading', () => {
+    const elements = { sourceStatusUBS: element(), tabFactsUBS: element({ innerHTML: '<span class="skeleton"></span>' }), tabChangeUBS: element() };
+    const dashboard = new OfficialGoldDashboard({
+        document: documentWith(elements),
+        fetch: async () => { throw new Error('unused'); }
+    });
+    dashboard.renderSourceError('UBS', 'Sumber gagal');
+    dashboard.renderPriceChange('UBS');
+    assert.equal(elements.tabFactsUBS.innerHTML, '');
+    assert.equal(elements.tabChangeUBS.textContent, 'Harga belum dapat dimuat.');
+});
+
+test('a refresh that finishes after switching brands still updates the refreshed source card', async () => {
+    const elements = { tabPriceUBS: element(), tabFactsUBS: element(), sourceStatusUBS: element(), denominationBody: element() };
+    let finishRefresh;
+    const dashboard = new OfficialGoldDashboard({
+        document: documentWith(elements),
+        window: null,
+        fetch: url => url.startsWith('/admin/api/gold-price/refresh')
+            ? new Promise(resolve => { finishRefresh = resolve; })
+            : Promise.resolve(ok({ content: [] }))
+    });
+    dashboard.selectedBrand = 'UBS';
+    dashboard.showToast = () => {};
+    const refreshing = dashboard.refreshSelected();
+    dashboard.selectedBrand = 'ANTAM_GALERI24';
+    finishRefresh(ok(officialResponse(ubsQuote())));
+    await refreshing;
+
+    assert.match(elements.tabPriceUBS.textContent, /2\.110\.000/);
+    assert.match(elements.tabFactsUBS.innerHTML, /1\.980\.000/);
+    assert.equal(elements.denominationBody.innerHTML, '', 'tabel sumber yang sedang dibuka tidak tertimpa');
+});
+
+test('data of the other source is requested again only after the server cache has expired', async () => {
+    const calls = [];
+    const dashboard = new OfficialGoldDashboard({
+        document: null,
+        window: null,
+        fetch: async url => {
+            calls.push(url);
+            return url.startsWith('/gold-price/latest') ? ok(officialResponse(ubsQuote())) : ok({ content: [] });
+        }
+    });
+    await dashboard.loadInBackground('UBS');
+    const afterFirstLoad = calls.length;
+    await dashboard.loadInBackground('UBS');
+    assert.equal(calls.length, afterFirstLoad);
+
+    dashboard.receivedAt.UBS -= 16 * 60 * 1000;
+    await dashboard.loadInBackground('UBS');
+    assert.ok(calls.length > afterFirstLoad);
 });
 
 test('pagination exposes the current page and disables controls at each boundary', () => {
@@ -511,13 +753,12 @@ test('comparison names the cheaper brand only when both prices share a publicati
     dashboard.latestByBrand.UBS = officialResponse(ubsQuote({ sellPublishedDate: '2026-12-08' }));
     dashboard.renderComparison();
     assert.match(comparison.innerHTML, /Harga beli UBS lebih rendah/);
-    assert.match(comparison.innerHTML.replace(/<[^>]*>/g, ''), /Antam \(Galeri 24\)/);
-    assert.match(comparison.innerHTML, /harga toko Galeri 24/);
+    assert.match(comparison.innerHTML, /Harga Antam adalah harga toko Galeri 24/);
 
     dashboard.latestByBrand.UBS = officialResponse(ubsQuote({ sellPublishedDate: '2026-12-07' }));
     dashboard.renderComparison();
     assert.doesNotMatch(comparison.innerHTML, /lebih rendah/);
-    assert.match(comparison.innerHTML, /Tanggal publikasi berbeda/);
+    assert.match(comparison.innerHTML, /Tanggal publikasi kedua sumber berbeda/);
 
     dashboard.latestByBrand.ANTAM_GALERI24 = officialResponse(galeri24Quote({ sellPublishedDate: null }));
     dashboard.latestByBrand.UBS = officialResponse(ubsQuote({ sellPublishedDate: null }));

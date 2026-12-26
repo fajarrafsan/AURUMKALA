@@ -63,7 +63,7 @@ class JewelryPushServiceTest {
         verify(expo).send(messages.capture());
         assertThat(messages.getValue()).singleElement().satisfies(message -> {
             assertThat(message.to()).isEqualTo(TOKEN);
-            assertThat(message.body()).contains("Rp2.000.000");
+            assertThat(message.body()).contains("Rp2.000.000", "publikasi 11 Des 2026");
             assertThat(message.channelId()).isEqualTo(ExpoPushClient.CHANNEL_ID);
             assertThat(message.data()).containsEntry("publicationId", "12");
         });
@@ -103,6 +103,33 @@ class JewelryPushServiceTest {
         assertThat(devices.findById(DEVICE)).isEmpty();
     }
 
+    @Test
+    void checksEveryDueDeviceInOneRunEvenWhenSomeOfThemFail() {
+        var service = service();
+        for (int index = 0; index < 45; index++) {
+            service.register("device-" + index, subscription("ExpoPushToken[simulation_device_token_" + index + "]", false));
+        }
+        for (int index = 0; index < 25; index++) {
+            devices.findById("device-" + index).orElseThrow().update("ExpoPushToken[broken_" + index + "]", "rusak", now.get().minusSeconds(60));
+        }
+        devices.flush();
+        when(buyback.publications(10)).thenReturn(new JewelryBuybackPublications(List.of(), false));
+
+        service.checkRegisteredDevices();
+
+        assertThat(devices.findDueIds(now.get(), org.springframework.data.domain.PageRequest.of(0, 100)))
+                .hasSize(25).allMatch(id -> Integer.parseInt(id.substring(7)) < 25);
+    }
+
+    @Test
+    void aNewInstallationReplacesTheOldRegistrationOfTheSamePhone() {
+        var service = service();
+        service.register("old-installation", subscription(false));
+        assertThat(service.register(DEVICE, subscription(false))).isTrue();
+        assertThat(devices.existsById(DEVICE)).isTrue();
+        assertThat(devices.findDueIds(now.get(), org.springframework.data.domain.PageRequest.of(0, 10))).containsExactly(DEVICE);
+    }
+
     private JewelryPushService service() {
         Clock clock = mock(Clock.class);
         when(clock.instant()).thenAnswer(invocation -> now.get());
@@ -110,7 +137,11 @@ class JewelryPushServiceTest {
     }
 
     private static JewelryPushSubscription subscription(boolean completed) {
-        return new JewelryPushSubscription(TOKEN, List.of(new JewelryPushSubscription.Target(ARM, "22K", 2_000_000, 10, completed)));
+        return subscription(TOKEN, completed);
+    }
+
+    private static JewelryPushSubscription subscription(String token, boolean completed) {
+        return new JewelryPushSubscription(token, List.of(new JewelryPushSubscription.Target(ARM, "22K", 2_000_000, 10, completed)));
     }
 
     private static Publication publication(long id, long price) {

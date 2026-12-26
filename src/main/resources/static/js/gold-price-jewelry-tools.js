@@ -3,7 +3,14 @@
 
     const latestUrl = '/gold-price/jewelry/buyback/latest';
     const publicationsUrl = '/gold-price/jewelry/buyback/publications';
-    const defaultNotificationNote = 'Target tersimpan di browser ini.';
+    const notificationNotes = {
+        default: 'Target tersimpan di browser ini.',
+        granted: 'Notifikasi browser aktif selama dashboard terbuka, juga saat Anda membuka tab lain.',
+        denied: 'Notifikasi diblokir di pengaturan browser. Target tetap diperiksa dan hasilnya tampil di sini.',
+        unsupported: 'Browser ini tidak mendukung notifikasi. Hasil target tampil di halaman ini.'
+    };
+    const weightHelp = 'Masukkan berat lebih dari 0, misalnya 2,5 gram.';
+    const weightSeparatorHelp = 'Tulis tanpa titik ribuan (1000) atau pakai koma untuk desimal (2,5).';
 
     class JewelryBuybackTools {
         static attach(dashboard) {
@@ -26,13 +33,16 @@
             this.rateChoices = '';
             this.loadTargets();
 
-            this.calculatorKarat.addEventListener('change', () => this.renderEstimate());
-            this.weight.addEventListener('input', () => this.renderEstimate());
-            this.targetPrice.addEventListener('input', () => {
-                if (!this.targetPrice.hasAttribute('aria-invalid')) return;
-                this.targetPrice.removeAttribute('aria-invalid');
-                this.showStatus('');
+            this.calculatorKarat.addEventListener('change', () => {
+                this.renderEstimate();
+                this.announceEstimate();
             });
+            this.weight.addEventListener('input', () => {
+                this.renderEstimate({ typing: true });
+                this.announceEstimate();
+            });
+            this.weight.addEventListener('change', () => this.renderEstimate());
+            this.targetPrice.addEventListener('input', () => this.markTargetPrice(false));
             dashboard.el('jewelryTargetForm').addEventListener('submit', event => {
                 event.preventDefault();
                 void this.saveTarget();
@@ -52,8 +62,13 @@
             });
             this.window.setInterval(() => this.syncTargets(), this.logic.POLL_INTERVAL);
             this.renderPermission();
-            dashboard.el('jewelryTools').hidden = false;
+            this.renderVisibility();
             this.syncTargets();
+        }
+
+        /** Formulir baru tampil setelah ada harga; target yang tersimpan tetap terlihat walau harga gagal dimuat. */
+        renderVisibility() {
+            this.dashboard.el('jewelryTools').hidden = !this.quote && !this.targets.length;
         }
 
         setQuote(data) {
@@ -70,24 +85,52 @@
             }
             this.calculatorKarat.disabled = false;
             this.weight.disabled = false;
+            this.renderVisibility();
             this.renderEstimate();
             this.renderTargetControls();
             if (changed) this.syncTargets();
         }
 
-        renderEstimate() {
+        renderEstimate({ typing = false } = {}) {
             const rate = this.quote?.quote.prices.find(price => price.karat === this.calculatorKarat.value);
-            const amount = rate ? this.logic.estimateBuyback(rate.buybackPricePerGram, this.weight.value) : null;
-            const invalid = Boolean(this.weight.value.trim() && amount === null);
+            const text = this.weight.value.trim();
+            // "1.000" bisa berarti 1000 atau 1; kolom target memakai titik sebagai ribuan, jadi jangan menebak.
+            const ambiguous = /^\d{1,3}(?:\.\d{3})+$/.test(text);
+            const amount = rate && !ambiguous ? this.logic.estimateBuyback(rate.buybackPricePerGram, text) || null : null;
+            const incomplete = typing && /^0*[.,]?0*$/.test(text);
+            const invalid = Boolean(rate && text && amount === null && !incomplete);
+            const error = this.dashboard.el('jewelryWeightError');
             this.weight.setAttribute('aria-invalid', String(invalid));
             if (invalid) this.weight.setAttribute('aria-describedby', 'jewelryWeightError');
             else this.weight.removeAttribute('aria-describedby');
-            this.dashboard.el('jewelryWeightError').hidden = !invalid;
+            error.textContent = ambiguous ? weightSeparatorHelp : weightHelp;
+            error.hidden = !invalid;
             this.dashboard.el('jewelryEstimate').textContent = amount === null ? '—' : this.format.formatMoney(amount);
             if (rate) {
                 const { publishedDate } = this.quote.quote;
                 this.dashboard.el('jewelryEstimateRate').textContent =
-                    `${rate.karat} · ${this.format.formatMoney(rate.buybackPricePerGram)}/gram · ${this.format.formatDate(publishedDate)}`;
+                    `${rate.karat} · ${this.format.formatMoney(rate.buybackPricePerGram)}/gram · publikasi ${this.format.formatDate(publishedDate)}`;
+            }
+        }
+
+        /** Dibacakan sekali setelah pengguna berhenti mengetik, bukan pada setiap ketukan. */
+        announceEstimate() {
+            this.window.clearTimeout(this.estimateTimer);
+            this.estimateTimer = this.window.setTimeout(() => {
+                const estimate = this.dashboard.el('jewelryEstimate').textContent;
+                if (estimate !== '—') this.dashboard.announce(`Estimasi diterima ${estimate}`);
+            }, 700);
+        }
+
+        markTargetPrice(invalid) {
+            this.dashboard.el('jewelryTargetError').hidden = !invalid;
+            if (invalid) {
+                this.targetPrice.setAttribute('aria-invalid', 'true');
+                this.targetPrice.setAttribute('aria-describedby', 'jewelryTargetError');
+                this.targetPrice.focus();
+            } else {
+                this.targetPrice.removeAttribute('aria-invalid');
+                this.targetPrice.removeAttribute('aria-describedby');
             }
         }
 
@@ -130,13 +173,10 @@
             if (this.saveButton.disabled) return;
             const karat = this.targetKarat.value;
             const price = this.logic.readTargetPrice(this.targetPrice.value);
-            if (price === null) {
-                this.targetPrice.setAttribute('aria-invalid', 'true');
-                this.showStatus('Masukkan target dalam rupiah, misalnya 2.000.000.', true);
-                this.targetPrice.focus();
-                return;
-            }
+            this.markTargetPrice(price === null);
+            if (price === null) return;
 
+            const focused = this.document.activeElement;
             this.saving = true;
             this.renderTargetControls();
             try {
@@ -155,6 +195,8 @@
             } finally {
                 this.saving = false;
                 this.renderTargetControls();
+                // Kolom yang sempat dinonaktifkan kehilangan fokus; kembalikan bila pengguna belum pindah.
+                if (this.document.activeElement === this.document.body) focused?.focus();
             }
         }
 
@@ -170,6 +212,8 @@
 
         renderTargets() {
             const list = this.dashboard.el('jewelryTargetList');
+            const buttons = () => Array.from(list.querySelectorAll('button'));
+            const focusedIndex = buttons().indexOf(this.document.activeElement);
             const rows = this.targets.map(target => {
                 const row = this.document.createElement('li');
                 const detail = this.document.createElement('div');
@@ -193,6 +237,8 @@
             });
             list.replaceChildren(...rows);
             list.hidden = !rows.length;
+            this.renderVisibility();
+            if (focusedIndex >= 0) (buttons()[Math.min(focusedIndex, rows.length - 1)] || this.targetPrice).focus();
         }
 
         request(url) {
@@ -200,9 +246,13 @@
         }
 
         async syncTargets() {
-            if (this.syncing || !this.storageReady || this.document.hidden) return;
+            if (this.syncing || !this.storageReady) return;
             let afterId = this.logic.targetCursor(this.targets);
-            if (!Number.isFinite(afterId)) return;
+            if (!Number.isFinite(afterId)) {
+                // Target terakhir bisa saja tercapai atau dihapus di tab lain setelah pemeriksaan di sini gagal.
+                this.clearCheckFailure();
+                return;
+            }
             this.syncing = true;
             try {
                 let hasMore;
@@ -213,12 +263,11 @@
                     if (result.targets !== current) this.writeTargets(result.targets);
                     result.reached.forEach(target => this.notify(target));
                     const lastId = page.items[page.items.length - 1]?.id;
-                    if (lastId && lastId > this.quote?.snapshotId) this.dashboard.loadJewelry();
+                    if (lastId && lastId > this.quote?.snapshotId && !this.document.hidden) this.dashboard.loadJewelry();
                     afterId = this.logic.targetCursor(result.targets);
-                    hasMore = page.hasMore && Number.isFinite(afterId) && !this.document.hidden;
+                    hasMore = page.hasMore && Number.isFinite(afterId);
                 } while (hasMore);
-                if (this.checkFailed) this.showStatus('');
-                this.checkFailed = false;
+                this.clearCheckFailure();
             } catch (_) {
                 this.checkFailed = true;
                 this.showStatus('Pemeriksaan target tertunda. Dashboard akan mencoba lagi.', true);
@@ -227,41 +276,54 @@
             }
         }
 
+        clearCheckFailure() {
+            if (this.checkFailed) this.showStatus('');
+            this.checkFailed = false;
+        }
+
         renderPermission() {
-            const permission = this.window.Notification?.permission;
-            const button = this.dashboard.el('jewelryNotificationButton');
-            const status = this.dashboard.el('jewelryNotificationStatus');
-            button.hidden = permission !== 'default';
-            status.textContent = permission === 'granted'
-                ? 'Notifikasi browser aktif selama dashboard terbuka.'
-                : defaultNotificationNote;
+            const permission = this.notificationsUnavailable ? 'unsupported' : this.window.Notification?.permission || 'unsupported';
+            this.dashboard.el('jewelryNotificationButton').hidden = permission !== 'default';
+            this.dashboard.el('jewelryNotificationStatus').textContent = notificationNotes[permission];
+        }
+
+        /** Chrome di Android memberi izin tetapi menolak konstruktor ini, jadi keberhasilannya harus dicoba. */
+        showSystemNotification(title, options) {
+            try {
+                return new this.window.Notification(title, options);
+            } catch (_) {
+                this.notificationsUnavailable = true;
+                this.renderPermission();
+                return null;
+            }
         }
 
         async requestNotifications() {
             try {
                 await this.window.Notification.requestPermission();
             } catch (_) {
-                this.showStatus('Status target tetap dapat dilihat di halaman ini.');
+                this.notificationsUnavailable = true;
             }
             this.renderPermission();
+            if (this.window.Notification?.permission === 'granted') {
+                this.showSystemNotification('Notifikasi target aktif', { body: 'Anda akan diberi tahu saat target buyback tercapai.', tag: 'buyback-aktif' });
+            }
         }
 
         notify(target) {
             const title = `Target buyback ${target.karat} tercapai`;
             const price = this.format.formatMoney(target.reached.price);
-            this.dashboard.showToast(`${title} · ${price}/gram`);
+            const published = `publikasi ${this.format.formatDate(target.reached.publishedDate)}`;
+            this.dashboard.showToast(`${title} · ${price}/gram, ${published}`);
             if (this.window.Notification?.permission !== 'granted') return;
-            try {
-                const notification = new this.window.Notification(title, {
-                    body: `${price}/gram · Jakarta Signature`, tag: `buyback-${target.karat}-${target.afterId}`
-                });
-                notification.onclick = () => {
-                    this.window.focus();
-                    this.dashboard.el('jewelryTargets').scrollIntoView();
-                };
-            } catch (_) {
-                // Some mobile browsers require a service worker. The dashboard already shows the result.
-            }
+            const notification = this.showSystemNotification(title, {
+                body: `${price}/gram · Jakarta Signature, ${published}`, tag: `buyback-${target.karat}-${target.afterId}`
+            });
+            if (!notification) return;
+            notification.onclick = () => {
+                this.window.focus();
+                this.dashboard.el('jewelryTargets').scrollIntoView();
+            };
         }
     }
 

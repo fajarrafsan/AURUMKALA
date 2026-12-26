@@ -11,6 +11,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -84,6 +87,58 @@ class JewelryBuybackServiceTest {
         assertThat(publications.items()).extracting(item -> item.id()).containsExactly(changedId, newDateId);
         assertThat(publications.items().getLast().publishedDate()).isEqualTo(LocalDate.of(2026, 12, 3));
         assertThat(service.publications(newDateId).items()).isEmpty();
+    }
+
+    @Test
+    void rejectsPublicationsDatedInTheFutureSoLaterUpdatesKeepWorking() throws Exception {
+        var time = new AtomicReference<>(Instant.parse("2026-12-02T02:00:00Z"));
+        var clock = mock(Clock.class);
+        when(clock.instant()).thenAnswer(call -> time.get());
+        var page = mock(OfficialGoldPageClient.class);
+        var today = OfficialGoldParserTest.fixture("jakarta-signature");
+        var wrongYear = org.jsoup.Jsoup.parse(today.html().replace("2 Desember 2026", "2 Desember 2027"));
+        var tomorrow = org.jsoup.Jsoup.parse(today.html().replace("2 Desember 2026", "3 Desember 2026"));
+        when(page.get(JAKARTA_SIGNATURE)).thenReturn(today, wrongYear, tomorrow);
+        var service = service(page, clock);
+
+        var first = service.latest();
+        time.updateAndGet(now -> now.plusSeconds(901));
+        assertThat(service.latest().fallback()).isTrue();
+        assertThat(repository.count()).isEqualTo(1);
+
+        time.updateAndGet(now -> now.plusSeconds(86_400));
+        var updated = service.latest();
+        assertThat(updated.fallback()).isFalse();
+        assertThat(updated.snapshotId()).isGreaterThan(first.snapshotId());
+    }
+
+    @Test
+    void readersKeepTheStoredPriceWhileAnotherRequestReadsTheSource() throws Exception {
+        var time = new AtomicReference<>(Instant.parse("2026-12-02T02:00:00Z"));
+        var clock = mock(Clock.class);
+        when(clock.instant()).thenAnswer(call -> time.get());
+        var page = mock(OfficialGoldPageClient.class);
+        var document = OfficialGoldParserTest.fixture("jakarta-signature");
+        var sourceIsBeingRead = new CountDownLatch(1);
+        var sourceMayAnswer = new CountDownLatch(1);
+        when(page.get(JAKARTA_SIGNATURE)).thenReturn(document).thenAnswer(call -> {
+            sourceIsBeingRead.countDown();
+            assertThat(sourceMayAnswer.await(10, TimeUnit.SECONDS)).isTrue();
+            return document;
+        });
+        var service = service(page, clock);
+        var first = service.latest();
+        time.updateAndGet(now -> now.plusSeconds(901));
+
+        var refresh = CompletableFuture.supplyAsync(service::latest);
+        assertThat(sourceIsBeingRead.await(10, TimeUnit.SECONDS)).isTrue();
+        var meanwhile = CompletableFuture.supplyAsync(service::latest).get(5, TimeUnit.SECONDS);
+        assertThat(meanwhile.cached()).isTrue();
+        assertThat(meanwhile.fetchedAt()).isEqualTo(first.fetchedAt());
+
+        sourceMayAnswer.countDown();
+        assertThat(refresh.get(10, TimeUnit.SECONDS).fetchedAt()).isAfter(first.fetchedAt());
+        verify(page, times(2)).get(JAKARTA_SIGNATURE);
     }
 
     private JewelryBuybackService service(OfficialGoldPageClient page, Clock clock) {

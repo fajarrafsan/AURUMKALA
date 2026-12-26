@@ -9,6 +9,7 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -36,7 +37,7 @@ public class JewelryPushController {
     private static final Pattern UUID = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern EXPO_TOKEN = Pattern.compile("Expo(?:nent)?PushToken\\[[A-Za-z0-9_-]{18,120}]");
-    private static final Pattern KARAT = Pattern.compile("[0-9]{1,2}K\\+?");
+    private static final Pattern KARAT = Pattern.compile("(?:[1-9]|1[0-9]|2[0-4])K\\+?");
     private static final long MAX_SAFE_AMOUNT = 9_007_199_254_740_991L;
 
     private final JewelryPushService service;
@@ -109,6 +110,12 @@ public class JewelryPushController {
     @ExceptionHandler(DataIntegrityViolationException.class)
     ResponseEntity<ApiResponse<Void>> duplicateToken() {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiResponse.error("Token perangkat sudah terdaftar. Coba lagi."));
+    }
+
+    @ExceptionHandler(PessimisticLockingFailureException.class)
+    ResponseEntity<ApiResponse<Void>> deviceBusy() {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(ApiResponse.error("Pemberitahuan untuk perangkat ini sedang dikirim. Coba lagi sebentar."));
     }
 
     public record Registration(boolean registered) { }

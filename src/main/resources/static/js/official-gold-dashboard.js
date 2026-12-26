@@ -13,7 +13,10 @@
     });
     const HISTORY_SIZE = 10;
     const TREND_SIZE = 90;
-    const CHART_METRICS = Object.freeze({ sell: 'Harga beli pelanggan 1 gram', buyback: 'Buyback 1 gram' });
+    const VISIBLE_PUBLICATIONS = 10;
+    /** Sama dengan masa cache server; data yang lebih tua diminta ulang. */
+    const STALE_AFTER_MS = 15 * 60 * 1000;
+    const CHART_METRICS = Object.freeze({ sell: 'Harga beli 1 gram', buyback: 'Buyback 1 gram' });
 
     function normalizeBrand(value) {
         const brand = String(value || '').trim().toUpperCase();
@@ -64,13 +67,9 @@
         }).format(date);
     }
 
-    function formatShortDate(value) {
-        if (!value) return '—';
-        const date = new Date(value);
-        if (Number.isNaN(date.getTime())) return '—';
-        return new Intl.DateTimeFormat('id-ID', {
-            day: '2-digit', month: 'short', timeZone: 'Asia/Jakarta'
-        }).format(date);
+    /** Tanggal publikasi untuk sumbu grafik; tanggal polos tidak digeser zona waktu. */
+    function formatAxisDate(value) {
+        return formatDate(value).replace(/ \d{4}$/, '');
     }
 
     function formatDateTime(value) {
@@ -138,6 +137,41 @@
         if (!previous) return null;
         const base = retailPrice(previous.quote);
         return { amount: current - base, percent: ((current - base) / base) * 100, since: previous.quote.sellPublishedDate };
+    }
+
+    /** Tanggal terbit nilai yang sedang dibaca; buyback bisa terbit pada tanggal lain. */
+    function publishedDate(quote, metric = 'sell') {
+        return (metric === 'buyback' && quote?.buybackPublishedDate) || quote?.sellPublishedDate || null;
+    }
+
+    /**
+     * Pengambilan beruntun yang isinya sama digabung, karena sumber dibaca beberapa kali untuk satu
+     * publikasi. Urutan mengikuti masukan (terbaru dulu); identify mengembalikan null untuk dilewati.
+     */
+    function publicationRuns(items, identify) {
+        const runs = [];
+        (Array.isArray(items) ? items : []).forEach(item => {
+            const key = item?.quote ? identify(item.quote) : null;
+            if (key === null) return;
+            const last = runs[runs.length - 1];
+            if (last?.key === key) {
+                last.count += 1;
+                last.firstFetchedAt = item.fetchedAt;
+            } else {
+                runs.push({ key, quote: item.quote, count: 1, firstFetchedAt: item.fetchedAt, lastFetchedAt: item.fetchedAt });
+            }
+        });
+        return runs;
+    }
+
+    function samePublicationKey(quote) {
+        return JSON.stringify([quote.sellPublishedDate, quote.buybackPublishedDate,
+            (quote.prices || []).map(price => [price.weightGrams, price.sellPrice, price.buybackPrice])]);
+    }
+
+    function changeParts(amount) {
+        const direction = amount > 0 ? 'up' : amount < 0 ? 'down' : 'flat';
+        return { direction, word: { up: 'Naik', down: 'Turun', flat: 'Tetap' }[direction] };
     }
 
     /** Skala sumbu dengan langkah bulat (1, 2, atau 5 kali pangkat 10). */
@@ -245,6 +279,8 @@
             this.historyEndpoint = options.historyEndpoint || '/gold-price/history';
             this.refreshEndpoint = options.refreshEndpoint || '/admin/api/gold-price/refresh';
             this.latestByBrand = { ANTAM_GALERI24: null, UBS: null };
+            this.trendByBrand = { ANTAM_GALERI24: null, UBS: null };
+            this.receivedAt = {};
             this.selectedBrand = BRANDS[0];
             this.historyPage = 0;
             this.historyState = null;
@@ -259,6 +295,12 @@
             this.activeHistoryController = null;
             this.backgroundControllers = { ANTAM_GALERI24: null, UBS: null };
             this.sourceErrors = { ANTAM_GALERI24: null, UBS: null };
+            this.jewelryState = 'loading';
+            this.showAllPublications = false;
+            this.trendBrand = null;
+            this.publicationHtml = null;
+            this.historyProblems = { log: null, trend: null };
+            this.refreshing = false;
             this.initialized = false;
         }
 
@@ -279,7 +321,6 @@
                 ? new URLSearchParams(this.window.location.search).get('brand')
                 : null;
             this.selectedBrand = normalizeBrand(urlBrand);
-            this.preparePriceLayout();
             this.bindEvents();
             this.jewelryTools = globalScope.JewelryBuybackTools?.attach(this);
             this.updateBrandTabs();
@@ -287,34 +328,6 @@
             this.loadOtherBrands();
             this.loadJewelry();
             return this;
-        }
-
-        preparePriceLayout() {
-            const summary = this.el('summaryCards');
-            const chart = this.el('chartShell');
-            const comparison = this.el('comparisonGrid')?.closest?.('.comparison-section');
-            // Halaman yang masih tersimpan di tab browser bisa memakai susunan HTML sebelumnya.
-            if (summary && chart && comparison && summary.parentElement === chart.parentElement) {
-                const overview = this.document.createElement('div');
-                overview.className = 'price-overview';
-                summary.before(overview);
-                overview.append(summary, comparison);
-                chart.classList.add('panel');
-                const heading = this.el('comparisonHeading');
-                if (heading) heading.textContent = 'Bandingkan harga 1 gram';
-            }
-
-            const unit = this.el('denominationSection')?.querySelector('.unit-note');
-            const excel = this.el('exportExcelButton');
-            const csv = this.el('exportCsvButton');
-            if (unit && excel && csv) {
-                const exports = this.document.createElement('div');
-                exports.className = 'export-actions';
-                exports.setAttribute('role', 'group');
-                exports.setAttribute('aria-label', 'Ekspor harga per pecahan');
-                unit.replaceWith(exports);
-                exports.append(excel, csv);
-            }
         }
 
         bindEvents() {
@@ -330,15 +343,21 @@
             this.el('refreshButton')?.addEventListener('click', () => this.refreshSelected());
             this.el('exportExcelButton')?.addEventListener('click', () => this.exportFile('Excel'));
             this.el('exportCsvButton')?.addEventListener('click', () => this.exportFile('CSV'));
-            this.el('retryLatestButton')?.addEventListener('click', () => this.loadSelection());
+            this.el('retryLatestButton')?.addEventListener('click', () => {
+                // Pesan galat beserta tombol ini langsung hilang; fokus pindah ke kartu yang dimuat ulang.
+                this.el(`tab${this.selectedBrand}`)?.focus();
+                this.loadSelection();
+            });
             this.el('retryJewelryButton')?.addEventListener('click', () => this.loadJewelry());
             this.el('retryHistoryButton')?.addEventListener('click', () => {
                 this.loadHistory().catch(() => null);
-                if (!this.trendItems.length) this.loadTrend();
+                this.loadTrend();
             });
             this.el('previousHistoryButton')?.addEventListener('click', () => this.changeHistoryPage(-1));
             this.el('nextHistoryButton')?.addEventListener('click', () => this.changeHistoryPage(1));
-            this.el('historyBody')?.addEventListener('click', event => this.toggleHistoryDetail(event.target.closest('.detail-toggle')));
+            this.el('publicationBody')?.addEventListener('click', event => this.toggleHistoryDetail(event.target.closest('.detail-toggle')));
+            this.el('morePublicationsButton')?.addEventListener('click', () => this.expandPublications());
+            this.document.addEventListener('visibilitychange', () => this.refreshStaleData());
             this.document.querySelectorAll('[data-metric]').forEach(button => {
                 button.addEventListener('click', () => this.selectChartMetric(button.dataset.metric));
             });
@@ -346,7 +365,7 @@
             this.bindNavHighlight();
         }
 
-        /** Menandai menu (Harga, Pecahan, Riwayat) sesuai bagian halaman yang sedang dilihat. */
+        /** Menandai menu sesuai bagian halaman yang sedang dilihat. */
         bindNavHighlight() {
             const doc = this.document;
             const win = this.window;
@@ -354,13 +373,14 @@
             const links = Array.from(doc.querySelectorAll('.site-nav a[href^="#"]') || []);
             const targets = links.map(link => doc.getElementById(link.getAttribute('href').slice(1)));
             if (!links.length || targets.some(target => !target)) return;
-            const offset = 120;
             let frame = 0;
             const update = () => {
                 frame = 0;
+                // Bagian dianggap aktif setelah mencapai sepertiga atas layar.
+                const line = Math.max(120, Math.min(win.innerHeight * .3, 300));
                 let active = 0;
                 targets.forEach((target, index) => {
-                    if (target.getBoundingClientRect().top <= offset) active = index;
+                    if (target.getBoundingClientRect().top <= line) active = index;
                 });
                 const root = doc.documentElement;
                 if (root && win.innerHeight + win.scrollY >= root.scrollHeight - 4) active = targets.length - 1;
@@ -389,7 +409,11 @@
             };
             plot.addEventListener('pointermove', track);
             plot.addEventListener('pointerdown', track);
-            plot.addEventListener('pointerleave', () => this.hideChartPoint());
+            // Di layar sentuh, pointerleave datang saat jari diangkat; keterangan dibiarkan terbaca.
+            plot.addEventListener('pointerleave', event => {
+                if (event.pointerType === 'mouse') this.hideChartPoint();
+            });
+            plot.addEventListener('pointercancel', () => this.hideChartPoint());
             plot.addEventListener('blur', () => this.hideChartPoint());
             plot.addEventListener('keydown', event => {
                 if (!this.chartModel) return;
@@ -405,14 +429,15 @@
                 event.preventDefault();
                 this.showChartPoint(target);
                 const point = this.chartModel.points[target];
-                this.announce(`${point.label}: ${formatMoney(point.value)}`);
+                this.announce(`${formatMoney(point.value)}, publikasi ${formatDate(point.published)}, ${point.fetched}`);
             });
             if (typeof this.window?.ResizeObserver === 'function') {
-                let width = 0;
+                let size = '';
                 new this.window.ResizeObserver(entries => {
-                    const next = Math.round(entries[0].contentRect.width);
-                    if (next === width) return;
-                    width = next;
+                    const { width, height } = entries[0].contentRect;
+                    const next = `${Math.round(width)}x${Math.round(height)}`;
+                    if (next === size) return;
+                    size = next;
                     if (this.chartModel) this.renderChart(this.trendItems);
                 }).observe(plot);
             }
@@ -444,6 +469,7 @@
             this.historyPage = 0;
             this.historyState = null;
             this.historyRequestId += 1;
+            this.showAllPublications = false;
             this.backgroundControllers[normalized]?.abort();
             this.backgroundControllers[normalized] = null;
             this.updateBrandTabs();
@@ -467,7 +493,7 @@
             });
             const panel = this.el('brandPanel');
             if (panel) {
-                panel.setAttribute('aria-labelledby', `tab${this.selectedBrand}`);
+                panel.setAttribute('aria-labelledby', `tabName${this.selectedBrand}`);
                 panel.setAttribute('data-brand-theme', this.selectedBrand);
             }
             const historyBrand = this.el('historyBrand');
@@ -489,8 +515,14 @@
             const historyController = new AbortController();
             this.activeHistoryController = historyController;
             this.selectedControllers = [latestController, historyController];
-            this.setLatestLoading();
-            this.setHistoryLoading();
+            // Merek yang sudah pernah dimuat langsung tampil; permintaan di bawah memperbaruinya.
+            const known = this.latestByBrand[brand];
+            if (known) this.renderLatest(known, { announce: false });
+            else this.setLatestLoading();
+            // Riwayat sumber yang sama dibiarkan sampai data barunya tiba, supaya rincian yang dibuka tidak tertutup.
+            const keepTrend = this.trendBrand === brand && this.trendItems.length > 0;
+            this.setHistoryLoading({ keepTrend });
+            if (!keepTrend && this.trendByBrand[brand]) this.renderTrend(this.trendByBrand[brand]);
 
             try {
                 await this.loadLatest(brand, {
@@ -509,26 +541,39 @@
             ]);
         }
 
-        loadOtherBrands() {
-            return Promise.all(BRANDS.filter(brand => brand !== this.selectedBrand).map(brand => this.loadInBackground(brand)));
+        loadOtherBrands(options) {
+            return Promise.all(BRANDS.filter(brand => brand !== this.selectedBrand).map(brand => this.loadInBackground(brand, options)));
         }
 
-        async loadInBackground(brand) {
-            if (this.latestByBrand[brand]) {
-                this.renderComparison();
-                return;
-            }
+        isStale(brand) {
+            return Date.now() - (this.receivedAt[brand] || 0) >= STALE_AFTER_MS;
+        }
+
+        /** Halaman yang dibiarkan terbuka memperbarui diri saat dilihat lagi. */
+        refreshStaleData() {
+            if (this.document.hidden || this.refreshing) return;
+            if (this.latestByBrand[this.selectedBrand] && this.isStale(this.selectedBrand)) this.loadSelection();
+            this.loadOtherBrands();
+        }
+
+        async loadInBackground(brand, { force = false } = {}) {
+            const fresh = !force && this.latestByBrand[brand] && !this.isStale(brand);
+            if (fresh) this.renderComparison();
+            // Tren bisa belum ada bila pengguna pindah sumber sebelum riwayatnya selesai dimuat.
+            if (fresh && this.trendByBrand[brand]) return;
             this.backgroundControllers[brand]?.abort();
             const controller = new AbortController();
             this.backgroundControllers[brand] = controller;
+            const isCurrent = () => this.backgroundControllers[brand] === controller && brand !== this.selectedBrand;
             try {
-                await this.loadLatest(brand, {
-                    render: false,
-                    signal: controller.signal,
-                    statusGuard: () => this.backgroundControllers[brand] === controller && brand !== this.selectedBrand
-                });
-            } catch (error) {
-                if (error.name !== 'AbortError' && this.backgroundControllers[brand] === controller) this.renderComparison();
+                if (!fresh) await this.loadLatest(brand, { render: false, signal: controller.signal, statusGuard: isCurrent });
+                const trend = await this.fetchTrend(brand, controller.signal);
+                if (isCurrent()) {
+                    this.trendByBrand[brand] = trend;
+                    this.renderPriceChange(brand);
+                }
+            } catch (_) {
+                // Kegagalan harga sudah ditandai oleh loadLatest; tren sumber lain bersifat tambahan.
             } finally {
                 if (this.backgroundControllers[brand] === controller) this.backgroundControllers[brand] = null;
             }
@@ -536,11 +581,18 @@
 
         async requestJson(url, options = {}) {
             const { headers = {}, ...requestOptions } = options;
-            const response = await this.fetchImpl(url, {
-                credentials: 'same-origin',
-                ...requestOptions,
-                headers: { Accept: 'application/json', ...headers }
-            });
+            let response;
+            try {
+                response = await this.fetchImpl(url, {
+                    credentials: 'same-origin',
+                    ...requestOptions,
+                    headers: { Accept: 'application/json', ...headers }
+                });
+            } catch (error) {
+                // Browser melaporkan putus koneksi sebagai TypeError berbahasa Inggris.
+                if (error?.name === 'TypeError') throw new Error('Server belum dapat dihubungi. Periksa koneksi, lalu coba lagi.');
+                throw error;
+            }
             let payload = null;
             try {
                 payload = await response.json();
@@ -548,7 +600,7 @@
                 payload = null;
             }
             if (!response.ok || payload?.success === false) {
-                throw new Error(payload?.message || `Permintaan gagal (${response.status})`);
+                throw Object.assign(new Error(payload?.message || `Permintaan gagal (${response.status})`), { status: response.status });
             }
             return payload && Object.prototype.hasOwnProperty.call(payload, 'data') ? payload.data : payload;
         }
@@ -556,11 +608,11 @@
         async loadJewelry() {
             const container = this.el('jewelryPrices');
             const notice = this.el('jewelryNotice');
-            const retry = this.el('retryJewelryButton');
-            if (!container || !notice || !retry || retry.disabled) return;
+            if (!container || !notice || this.jewelryLoading) return;
 
-            retry.disabled = true;
-            retry.textContent = 'Memuat…';
+            const retry = this.el('retryJewelryButton');
+            this.jewelryLoading = true;
+            this.setBusy(retry, true, 'Memuat…');
             container.setAttribute('aria-busy', 'true');
             try {
                 const data = await this.requestJson('/gold-price/jewelry/buyback/latest');
@@ -571,41 +623,42 @@
                 const featured = ['22K', '18K'].map(karat => quote.prices.find(price => price.karat === karat));
                 if (featured.some(price => !price)) throw new Error('Harga 22K dan 18K belum tersedia.');
                 const others = quote.prices.filter(price => !featured.includes(price)).reverse();
-                const expanded = container.querySelector('details')?.open;
+                const provenance = this.el('jewelryProvenance');
+                if (provenance) provenance.textContent = `Publikasi ${formatDate(quote.publishedDate)} · diambil ${formatDateTime(data.fetchedAt)}`;
                 container.innerHTML = `
-                    <div class="jewelry-featured">
-                        ${featured.map(price => `<div class="jewelry-rate">
-                            <h3>${escapeHtml(price.karat)}</h3>
+                    <ul class="jewelry-featured">
+                        ${featured.map(price => `<li class="jewelry-rate">
+                            <span class="jewelry-karat">${escapeHtml(price.karat)}</span>
                             <strong>${escapeHtml(formatMoney(price.buybackPricePerGram))}</strong>
                             <span>per gram</span>
-                        </div>`).join('')}
-                    </div>
-                    <dl class="jewelry-dates">
-                        <div><dt>Publikasi sumber</dt><dd>${escapeHtml(formatDate(quote.publishedDate))}</dd></div>
-                        <div><dt>Data diambil</dt><dd>${escapeHtml(formatDateTime(data.fetchedAt))}</dd></div>
-                    </dl>
-                    ${others.length ? `<details class="jewelry-details"${expanded ? ' open' : ''}>
-                        <summary>Kadar lainnya</summary>
-                        <table class="data-table">
-                            <thead><tr><th scope="col">Kadar</th><th scope="col">Buyback per gram</th></tr></thead>
-                            <tbody>${others.map(price => `<tr>
-                                <td>${escapeHtml(price.karat)}</td>
-                                <td>${escapeHtml(formatMoney(price.buybackPricePerGram))}</td>
-                            </tr>`).join('')}</tbody>
-                        </table>
-                    </details>` : ''}`;
+                        </li>`).join('')}
+                    </ul>
+                    ${others.length ? `<h3 class="jewelry-subheading">Kadar lainnya, per gram</h3>
+                    <ul class="jewelry-ladder">
+                        ${others.map(price => `<li><span>${escapeHtml(price.karat)}</span><strong>${escapeHtml(formatMoney(price.buybackPricePerGram))}</strong></li>`).join('')}
+                    </ul>` : ''}`;
                 notice.textContent = data.fallback ? data.warning || 'Harga dari pengambilan terakhir.' : '';
-                notice.hidden = !notice.textContent;
+                this.jewelryState = data.fallback ? 'fallback' : 'available';
                 this.jewelryTools?.setQuote(data);
             } catch (error) {
-                if (!container.querySelector('.jewelry-featured')) container.textContent = '';
+                if (!container.querySelector('.jewelry-featured')) container.innerHTML = '<div class="empty-state">Harga perhiasan belum tersedia.</div>';
                 notice.textContent = error.message || 'Harga perhiasan belum dapat dimuat.';
-                notice.hidden = false;
+                this.jewelryState = 'error';
             } finally {
+                notice.hidden = !notice.textContent;
                 container.setAttribute('aria-busy', 'false');
-                retry.textContent = 'Muat ulang';
-                retry.disabled = false;
+                this.setBusy(retry, false, 'Muat ulang');
+                this.jewelryLoading = false;
+                this.updateAggregateSourceStatus();
             }
+        }
+
+        /** aria-disabled, bukan disabled, supaya fokus papan ketik tidak hilang selama proses. */
+        setBusy(button, busy, label) {
+            if (!button) return;
+            button.setAttribute('aria-disabled', String(busy));
+            const text = button.querySelector('span') || button;
+            text.textContent = label;
         }
 
         async loadLatest(brand, options = {}) {
@@ -616,6 +669,7 @@
                 });
                 if (!data?.quote) throw new Error('Struktur data harga tidak lengkap.');
                 this.latestByBrand[normalized] = data;
+                this.receivedAt[normalized] = Date.now();
                 if (!options.statusGuard || options.statusGuard()) this.renderSourceStatus(normalized, data);
                 this.renderComparison();
                 if (options.render && normalized === this.selectedBrand && (options.version === undefined || options.version === this.selectionVersion)) {
@@ -625,6 +679,7 @@
             } catch (error) {
                 if (error.name === 'AbortError') throw error;
                 if (!options.statusGuard || options.statusGuard()) this.renderSourceError(normalized, error.message);
+                this.renderComparison();
                 if (options.render && normalized === this.selectedBrand && (options.version === undefined || options.version === this.selectionVersion)) {
                     this.renderLatestError(error.message);
                 }
@@ -639,13 +694,6 @@
             if (error) error.hidden = true;
             const notice = this.el('dataNotice');
             if (notice) notice.hidden = true;
-            const summary = this.el('summaryCards');
-            if (summary) {
-                summary.innerHTML = '<div class="summary-item lead"><span class="skeleton skeleton-label"></span><span class="skeleton skeleton-value"></span></div>'
-                    + '<div class="summary-metrics">'
-                    + '<div class="summary-item"><span class="skeleton skeleton-label"></span><span class="skeleton skeleton-note"></span></div>'.repeat(2)
-                    + '</div>';
-            }
             const body = this.el('denominationBody');
             if (body) body.innerHTML = '<tr><td colspan="4"><div class="table-loading"><span class="spinner" aria-hidden="true"></span>Memuat harga…</div></td></tr>';
             const subtitle = this.el('denominationSubtitle');
@@ -657,7 +705,7 @@
             this.setExportEnabled(false);
         }
 
-        renderLatest(data) {
+        renderLatest(data, { announce = true } = {}) {
             const quote = data.quote;
             const brand = normalizeBrand(quote.brand);
             const panel = this.el('brandPanel');
@@ -665,11 +713,11 @@
             const error = this.el('latestError');
             if (error) error.hidden = true;
             this.renderNotice(data);
-            this.renderSummary(quote, data.fetchedAt);
             this.renderDenominations(quote);
             this.renderMetadata(data);
             this.setExportEnabled(true);
-            this.announce(`Harga ${BRAND_NAMES[brand]} berhasil ditampilkan.`);
+            if (announce && this.announcedBrand !== brand) this.announce(`Harga ${BRAND_NAMES[brand]} berhasil ditampilkan.`);
+            this.announcedBrand = brand;
         }
 
         renderNotice(data) {
@@ -682,55 +730,53 @@
                 : data.warning;
             notice.hidden = !message;
             text.textContent = message || '';
+            const login = this.el('dataNoticeLogin');
+            if (login) login.hidden = true;
         }
 
-        renderSummary(quote, fetchedAt) {
-            const container = this.el('summaryCards');
-            if (!container) return;
-            const spread = priceSpread(quote);
-            const sell = retailPrice(quote);
-            const differentBuybackDate = quote.buybackPublishedDate && quote.buybackPublishedDate !== quote.sellPublishedDate;
-            const spreadPercent = spread !== null && sell ? ` · ${formatPercent((spread / sell) * 100)} dari harga beli` : '';
-            const items = [
-                ['Buyback', formatMoney(buybackPrice(quote)), differentBuybackDate ? `Publikasi ${formatDate(quote.buybackPublishedDate)}` : 'Saat dijual kembali'],
-                ['Selisih', formatMoney(spread), `Harga beli − buyback${spreadPercent}`]
-            ];
-            container.innerHTML = `<div class="summary-item lead">
-                    <div class="summary-heading">
-                        <span class="summary-label">Harga beli</span>
-                        <span class="summary-unit">Per 1 gram</span>
-                    </div>
-                    <strong class="summary-value">${escapeHtml(formatMoney(sell))}</strong>
-                    <span class="price-change" id="priceChange"></span>
-                </div>
-                <div class="summary-metrics">
-                    ${items.map(([label, value, note]) => `<div class="summary-item">
-                        <span class="summary-label">${escapeHtml(label)}</span>
-                        <strong class="summary-value">${escapeHtml(value)}</strong>
-                        <span class="summary-note">${escapeHtml(note)}</span>
-                    </div>`).join('')}
-                </div>
-                <div class="summary-dates">
-                    <div><span>Publikasi harga beli</span><strong>${escapeHtml(formatDate(quote.sellPublishedDate))}</strong></div>
-                    <div><span>Data diambil</span><strong>${escapeHtml(formatDateTime(fetchedAt))}</strong></div>
-                </div>`;
-            this.renderPriceChange();
+        renderSessionExpired() {
+            this.renderNotice({ warning: 'Sesi admin berakhir, jadi harga belum diperbarui.' });
+            const login = this.el('dataNoticeLogin');
+            if (login) login.hidden = false;
         }
 
-        renderPriceChange() {
-            const target = this.el('priceChange');
-            if (!target) return;
-            const change = priceChange(this.latestByBrand[this.selectedBrand]?.quote, this.trendItems);
+        /** Kartu sumber memuat ringkasan lengkap, sehingga kedua sumber terbaca berdampingan. */
+        renderSourceCard(brand, data) {
+            const quote = data.quote;
+            const price = this.el(`tabPrice${brand}`);
+            if (price) price.textContent = formatMoney(retailPrice(quote));
+            const facts = this.el(`tabFacts${brand}`);
+            if (facts) {
+                const sell = retailPrice(quote);
+                const spread = priceSpread(quote);
+                const buybackDate = quote.buybackPublishedDate;
+                const items = [
+                    ['Buyback', formatMoney(buybackPrice(quote)),
+                        buybackDate && buybackDate !== quote.sellPublishedDate ? `Publikasi ${formatDate(buybackDate)}` : 'Saat dijual kembali'],
+                    ['Selisih', formatMoney(spread),
+                        spread !== null && sell ? `${formatPercent((spread / sell) * 100)} dari harga beli` : 'Harga beli dikurangi buyback'],
+                    ['Publikasi', formatDate(quote.sellPublishedDate), `Diambil ${formatDateTime(data.fetchedAt)}`]
+                ];
+                facts.innerHTML = items.map(([label, value, note]) => `<span class="fact"><small>${label}</small><strong>${escapeHtml(value)}</strong><small>${escapeHtml(note)}</small></span>`).join('');
+            }
+            this.renderPriceChange(brand);
+        }
+
+        renderPriceChange(brand = this.selectedBrand) {
+            const target = this.el(`tabChange${brand}`);
+            const quote = this.latestByBrand[brand]?.quote;
+            if (!target || !quote) return;
+            const change = priceChange(quote, this.trendByBrand[brand]);
             if (!change) {
                 target.textContent = '';
                 return;
             }
-            const direction = change.amount > 0 ? 'up' : change.amount < 0 ? 'down' : 'flat';
+            const { direction, word } = changeParts(change.amount);
             const since = escapeHtml(formatDate(change.since));
             target.dataset.direction = direction;
             target.innerHTML = direction === 'flat'
                 ? `Tetap sejak ${since}`
-                : `<strong>${direction === 'up' ? 'Naik' : 'Turun'} ${escapeHtml(formatMoney(Math.abs(change.amount)))} (${formatPercent(Math.abs(change.percent))})</strong> sejak ${since}`;
+                : `<strong>${word} ${escapeHtml(formatMoney(Math.abs(change.amount)))} (${formatPercent(Math.abs(change.percent))})</strong> sejak ${since}`;
         }
 
         renderDenominations(quote) {
@@ -740,14 +786,14 @@
             const subtitle = this.el('denominationSubtitle');
             const prices = Array.isArray(quote.prices) ? quote.prices : [];
             if (caption) caption.textContent = `Daftar harga ${BRAND_NAMES[brand]} per pecahan dalam rupiah`;
-            if (subtitle) subtitle.textContent = PRICE_NOTES[brand];
+            if (subtitle) subtitle.textContent = `${PRICE_NOTES[brand]} Publikasi ${formatDate(quote.sellPublishedDate)}.`;
             if (!body) return;
             body.innerHTML = prices.length ? prices.map(price => {
                 const weight = numberValue(price.weightGrams);
                 const retail = numberValue(price.sellPrice);
                 const perGram = weight && retail !== null ? formatAmount(retail / weight) : '—';
                 const mobilePerGram = weight !== 1 && perGram !== '—' ? `<small class="mobile-per-gram">${perGram}/g</small>` : '';
-                return `<tr>
+                return `<tr${weight === 1 ? ' class="reference-row"' : ''}>
                     <td><span class="weight-value">${escapeHtml(formatWeight(price.weightGrams))}</span></td>
                     <td class="price-cell">${formatAmount(price.sellPrice)}${mobilePerGram}</td>
                     <td class="muted-cell">${formatAmount(price.buybackPrice)}</td>
@@ -791,8 +837,8 @@
             const text = this.el('latestErrorText');
             if (error) error.hidden = false;
             if (text) text.textContent = message || 'Periksa koneksi, lalu coba lagi.';
-            const summary = this.el('summaryCards');
-            if (summary) summary.innerHTML = '<div class="empty-state">Ringkasan harga belum tersedia.</div>';
+            // Harga yang sudah tampil tetap berguna; pesan di atas menjelaskan bahwa pembaruannya gagal.
+            if (this.latestByBrand[this.selectedBrand]) return;
             const body = this.el('denominationBody');
             if (body) body.innerHTML = this.emptyTableRow(4, 'Data harga belum tersedia.');
             const subtitle = this.el('denominationSubtitle');
@@ -802,12 +848,12 @@
             const links = this.el('sourceLinks');
             if (links) links.innerHTML = '';
             this.setExportEnabled(false);
-            this.announce('Data terbaru belum dapat ditampilkan.');
         }
 
         renderSourceStatus(brand, data) {
             const card = this.el(`sourceStatus${brand}`);
             this.sourceErrors[brand] = null;
+            this.renderSourceCard(brand, data);
             if (!card) {
                 this.updateAggregateSourceStatus();
                 return;
@@ -816,8 +862,6 @@
             const status = data.fallback ? statusText(data) : 'Data tersedia';
             card.dataset.state = state;
             card.innerHTML = `<span class="status-label">${escapeHtml(status)}</span>`;
-            const price = this.el(`tabPrice${brand}`);
-            if (price) price.textContent = formatMoney(retailPrice(data.quote));
             this.updateAggregateSourceStatus();
         }
 
@@ -829,7 +873,14 @@
                 return;
             }
             card.dataset.state = 'error';
-            card.innerHTML = `<span class="status-label">Bermasalah</span><span class="status-time">, ${escapeHtml(message || 'sumber belum dapat dihubungi')}</span>`;
+            card.innerHTML = '<span class="status-label">Bermasalah</span>';
+            if (!this.latestByBrand[brand]) {
+                // Tanpa harga tersimpan, kerangka pemuatan harus hilang supaya kartu tidak tampak masih memuat.
+                const facts = this.el(`tabFacts${brand}`);
+                const change = this.el(`tabChange${brand}`);
+                if (facts) facts.innerHTML = '';
+                if (change) change.textContent = 'Harga belum dapat dimuat.';
+            }
             this.updateAggregateSourceStatus();
         }
 
@@ -839,17 +890,19 @@
             const text = this.el('sourceSummaryText');
             if (!status || !title || !text) return;
 
-            const failed = BRANDS.filter(brand => this.sourceErrors[brand]);
-            const fallback = BRANDS.filter(brand => this.latestByBrand[brand]?.fallback);
+            const problem = (brands, jewelry) => brands.map(brand => BRAND_NAMES[brand])
+                .concat(jewelry ? 'Jakarta Signature' : []).join(' dan ');
+            const failed = problem(BRANDS.filter(brand => this.sourceErrors[brand]), this.jewelryState === 'error');
+            const fallback = problem(BRANDS.filter(brand => this.latestByBrand[brand]?.fallback), this.jewelryState === 'fallback');
             const available = BRANDS.filter(brand => this.latestByBrand[brand]?.quote);
-            if (failed.length) {
+            if (failed) {
                 status.dataset.state = 'error';
                 title.textContent = 'Sumber bermasalah';
-                text.textContent = `${failed.map(brand => BRAND_NAMES[brand]).join(' dan ')} belum dapat diperiksa.`;
-            } else if (fallback.length) {
+                text.textContent = `${failed} belum dapat diperiksa.`;
+            } else if (fallback) {
                 status.dataset.state = 'fallback';
                 title.textContent = 'Memakai salinan terakhir';
-                text.textContent = `${fallback.map(brand => BRAND_NAMES[brand]).join(' dan ')} belum menghasilkan pembaruan.`;
+                text.textContent = `${fallback} belum menghasilkan pembaruan.`;
             } else if (available.length === BRANDS.length) {
                 status.dataset.state = 'available';
                 title.textContent = 'Sumber tersedia';
@@ -863,35 +916,31 @@
             }
         }
 
+        /** Kesimpulan di bawah judul; angkanya sendiri ada di kedua kartu sumber. */
         renderComparison() {
             const container = this.el('comparisonGrid');
             if (!container) return;
             const quotes = BRANDS.map(brand => this.latestByBrand[brand]?.quote || null);
+            const waiting = BRANDS.filter((brand, index) => !quotes[index] && !this.sourceErrors[brand]);
+            container.setAttribute('aria-busy', String(waiting.length > 0));
             if (!quotes.some(Boolean)) {
-                const failed = BRANDS.every(brand => this.sourceErrors[brand]);
-                container.setAttribute('aria-busy', String(!failed));
-                container.innerHTML = failed
-                    ? '<div class="empty-state">Perbandingan belum tersedia karena kedua sumber bermasalah.</div>'
-                    : '<div class="table-loading"><span class="spinner" aria-hidden="true"></span>Menyiapkan perbandingan…</div>';
+                container.innerHTML = waiting.length
+                    ? '<p class="comparison-result">Memuat harga dari kedua sumber…</p>'
+                    : '<p class="comparison-result" data-tone="warning">Perbandingan belum tersedia karena kedua sumber bermasalah.</p>';
                 return;
             }
-            container.setAttribute('aria-busy', 'false');
-            const row = (label, read) => `<tr><th scope="row">${label}</th>${quotes.map(quote => {
-                const value = quote ? read(quote) : null;
-                return `<td>${value === null ? '—' : escapeHtml(formatMoney(value))}</td>`;
-            }).join('')}</tr>`;
 
             const antamName = BRAND_NAMES.ANTAM_GALERI24;
             const [antamSell, ubsSell] = quotes.map(quote => (quote ? retailPrice(quote) : null));
             const [antamDate, ubsDate] = quotes.map(quote => quote?.sellPublishedDate);
-            let result = '';
+            let result = waiting.length ? `Menunggu harga ${waiting.map(brand => BRAND_NAMES[brand]).join(' dan ')}…` : '';
             let tone = 'neutral';
             if (antamSell !== null && ubsSell !== null) {
                 if (!antamDate || !ubsDate) {
                     result = 'Kesimpulan harga beli membutuhkan tanggal publikasi kedua sumber.';
                     tone = 'warning';
                 } else if (antamDate !== ubsDate) {
-                    result = 'Tanggal publikasi berbeda. Kesimpulan harga beli berlaku saat tanggalnya sama.';
+                    result = 'Tanggal publikasi kedua sumber berbeda, jadi harganya belum dapat dibandingkan.';
                     tone = 'warning';
                 } else if (BRANDS.some(brand => this.sourceErrors[brand] || this.latestByBrand[brand]?.fallback)) {
                     result = 'Kesimpulan harga beli menunggu pembaruan dari kedua sumber.';
@@ -900,45 +949,54 @@
                     const gap = antamSell - ubsSell;
                     result = gap === 0
                         ? `Harga beli ${antamName} dan UBS sama.`
-                        : `Harga beli ${gap > 0 ? 'UBS' : antamName} lebih rendah ${formatMoney(Math.abs(gap))}.`;
+                        : `Harga beli ${gap > 0 ? 'UBS' : antamName} lebih rendah ${formatMoney(Math.abs(gap))} per gram.`;
                 }
             }
 
-            const states = BRANDS.map((brand, index) => {
-                const error = this.sourceErrors[brand];
-                if (error) {
-                    const detail = quotes[index]
-                        ? 'Pembaruan terakhir gagal diperiksa; nilai tersimpan sebelumnya tetap ditampilkan.'
-                        : error;
-                    return `<p class="comparison-basis"><span class="status-badge danger">${BRAND_NAMES[brand]}: Bermasalah</span> ${escapeHtml(detail)}</p>`;
-                }
-                if (!quotes[index]) return `<p class="comparison-basis">Data ${BRAND_NAMES[brand]} masih dimuat.</p>`;
-                if (this.latestByBrand[brand].fallback) {
-                    return `<p class="comparison-basis"><span class="status-badge warning">${BRAND_NAMES[brand]}: ${statusText(this.latestByBrand[brand])}</span></p>`;
-                }
-                return '';
+            const problems = BRANDS.filter(brand => this.sourceErrors[brand]).map(brand => {
+                const detail = this.latestByBrand[brand]
+                    ? 'Pembaruan terakhir gagal diperiksa; nilai tersimpan sebelumnya tetap ditampilkan.'
+                    : this.sourceErrors[brand];
+                return `<p class="comparison-basis"><span class="status-badge danger">${BRAND_NAMES[brand]}: Bermasalah</span> ${escapeHtml(detail)}</p>`;
             }).join('');
+            container.innerHTML = `${result ? `<p class="comparison-result" data-tone="${tone}">${escapeHtml(result)}</p>` : ''}
+                <p class="comparison-basis">Harga Antam adalah harga toko Galeri 24.</p>${problems}`;
+        }
 
-            const dateLabel = date => date ? `<small class="comparison-date">${escapeHtml(formatDate(date))}</small>` : '';
-            container.innerHTML = `
-                <table class="comparison-table">
-                    <thead><tr><th scope="col">Sumber</th><th scope="col"><span class="brand-key galeri24">Antam<span class="comparison-retailer"> (Galeri 24)</span></span>${dateLabel(antamDate)}</th><th scope="col"><span class="brand-key ubs">UBS</span>${dateLabel(ubsDate)}</th></tr></thead>
-                    <tbody>${row('Harga beli', retailPrice)}${row('Buyback', buybackPrice)}${row('Selisih', priceSpread)}</tbody>
-                </table>
-                ${result ? `<p class="comparison-result" data-tone="${tone}">${escapeHtml(result)}</p>` : ''}
-                <p class="comparison-basis">Antam memakai harga toko Galeri 24.</p>${states}`;
+        /** Grafik dan log dimuat terpisah; pesan tetap tampil sampai keduanya berhasil. */
+        setHistoryProblem(part, message = null) {
+            this.historyProblems[part] = message;
+            const error = this.el('historyError');
+            const text = this.el('historyErrorText');
+            const problem = this.historyProblems.trend || this.historyProblems.log;
+            if (text && problem) text.textContent = problem;
+            if (!error || error.hidden === !problem) return;
+            const hadFocus = !problem && error.contains(this.document.activeElement);
+            error.hidden = !problem;
+            // Tombol Muat ulang ikut hilang, jadi fokusnya dipindah ke judul log di bawahnya.
+            if (hadFocus) this.document.querySelector('.fetch-log summary')?.focus();
         }
 
         setHistoryLoading({ keepTrend = false } = {}) {
-            if (!keepTrend) {
-                this.trendItems = [];
-                this.trendRequestId += 1;
-                this.clearChart(`Memuat riwayat ${BRAND_NAMES[this.selectedBrand]}.`, true, 'Memuat…');
-            }
-            const error = this.el('historyError');
-            if (error) error.hidden = true;
+            this.setHistoryProblem('log');
             const body = this.el('historyBody');
-            if (body) body.innerHTML = '<tr><td colspan="6"><div class="table-loading"><span class="spinner" aria-hidden="true"></span>Memuat riwayat…</div></td></tr>';
+            if (keepTrend) {
+                // Baris lama dibiarkan sampai halaman berikutnya tiba supaya tinggi halaman tidak melompat.
+                body?.setAttribute('aria-busy', 'true');
+                return;
+            }
+            this.setHistoryProblem('trend');
+            this.trendItems = [];
+            this.trendBrand = null;
+            this.publicationHtml = null;
+            this.trendRequestId += 1;
+            this.clearChart(`Memuat riwayat ${BRAND_NAMES[this.selectedBrand]}.`, true, 'Memuat…');
+            const loading = columns => `<tr><td colspan="${columns}"><div class="table-loading"><span class="spinner" aria-hidden="true"></span>Memuat riwayat…</div></td></tr>`;
+            if (body) body.innerHTML = loading(4);
+            const publications = this.el('publicationBody');
+            if (publications) publications.innerHTML = loading(6);
+            const more = this.el('morePublicationsButton');
+            if (more) more.hidden = true;
             const previous = this.el('previousHistoryButton');
             const next = this.el('nextHistoryButton');
             if (previous) previous.disabled = true;
@@ -967,23 +1025,100 @@
             }
         }
 
-        /** Grafik memakai rentang sendiri agar tidak berubah saat halaman riwayat digeser. */
+        async fetchTrend(brand, signal) {
+            const data = await this.requestJson(`${this.historyEndpoint}?brand=${encodeURIComponent(brand)}&page=0&size=${TREND_SIZE}`, { signal });
+            return Array.isArray(data?.content) ? data.content : [];
+        }
+
+        /** Grafik dan daftar publikasi memakai rentang sendiri agar tidak berubah saat log digeser. */
         async loadTrend(options = {}) {
             const brand = this.selectedBrand;
             const version = options.version ?? this.selectionVersion;
             const requestId = ++this.trendRequestId;
             const isCurrent = () => brand === this.selectedBrand && version === this.selectionVersion && requestId === this.trendRequestId;
             try {
-                const data = await this.requestJson(`${this.historyEndpoint}?brand=${encodeURIComponent(brand)}&page=0&size=${TREND_SIZE}`, {
-                    signal: options.signal
-                });
+                const items = await this.fetchTrend(brand, options.signal);
                 if (!isCurrent()) return;
-                this.trendItems = Array.isArray(data?.content) ? data.content : [];
-                this.renderChart(this.trendItems);
-                this.renderPriceChange();
+                this.trendByBrand[brand] = items;
+                this.setHistoryProblem('trend');
+                this.renderTrend(items);
+                this.renderPriceChange(brand);
             } catch (error) {
-                if (error.name !== 'AbortError' && isCurrent()) this.clearChart('Tren harga belum dapat dimuat.');
+                if (error.name === 'AbortError' || !isCurrent()) return;
+                this.setHistoryProblem('trend', error.message);
+                if (this.trendItems.length) return;
+                this.clearChart('Tren harga belum dapat dimuat.');
+                const body = this.el('publicationBody');
+                if (body) body.innerHTML = this.emptyTableRow(6, 'Riwayat belum dapat ditampilkan.');
             }
+        }
+
+        renderTrend(items) {
+            this.trendItems = items;
+            this.trendBrand = this.selectedBrand;
+            this.renderChart(items);
+            this.renderPublications();
+        }
+
+        renderPublications() {
+            const body = this.el('publicationBody');
+            if (!body) return;
+            const runs = publicationRuns(this.trendItems, samePublicationKey);
+            const visible = this.showAllPublications ? runs : runs.slice(0, VISIBLE_PUBLICATIONS);
+            const html = visible.length
+                ? visible.map((run, index) => this.publicationRow(run, runs[index + 1], index)).join('')
+                : this.emptyTableRow(6, `Riwayat ${BRAND_NAMES[this.selectedBrand]} akan muncul setelah data pertama tersimpan.`);
+            if (html !== this.publicationHtml) {
+                const toggles = () => Array.from(body.querySelectorAll('.detail-toggle'));
+                const open = toggles().filter(toggle => toggle.getAttribute('aria-expanded') === 'true').map(toggle => toggle.dataset.run);
+                const focused = body.contains(this.document.activeElement) ? this.document.activeElement.dataset.run : null;
+                body.innerHTML = html;
+                this.publicationHtml = html;
+                toggles().forEach(toggle => {
+                    if (open.includes(toggle.dataset.run)) this.toggleHistoryDetail(toggle);
+                    if (focused && focused === toggle.dataset.run) toggle.focus({ preventScroll: true });
+                });
+            }
+            const more = this.el('morePublicationsButton');
+            if (more) {
+                more.hidden = visible.length === runs.length;
+                more.textContent = `Tampilkan ${runs.length - visible.length} publikasi sebelumnya`;
+            }
+        }
+
+        expandPublications() {
+            this.showAllPublications = true;
+            this.renderPublications();
+            this.el('publicationBody')?.querySelectorAll('.detail-toggle')[VISIBLE_PUBLICATIONS]?.focus();
+        }
+
+        /** Satu baris per publikasi; perubahan dihitung terhadap publikasi tepat di bawahnya. */
+        publicationRow(run, older, index = 0) {
+            const { quote } = run;
+            const prices = Array.isArray(quote.prices) ? quote.prices : [];
+            const sell = retailPrice(quote);
+            const base = retailPrice(older?.quote);
+            let change = '<span class="muted-cell">—</span>';
+            if (sell !== null && base !== null) {
+                const { direction, word } = changeParts(sell - base);
+                change = `<span class="delta" data-direction="${direction}">${word}${sell === base ? '' : ` ${escapeHtml(formatMoney(Math.abs(sell - base)))}`}</span>`;
+            }
+            const published = escapeHtml(formatDate(quote.sellPublishedDate));
+            const detailId = `publicationDetail${index}`;
+            const toggle = prices.length
+                ? `<button class="detail-toggle" type="button" data-run="${escapeHtml(run.firstFetchedAt)}" aria-expanded="false" aria-controls="${detailId}">Rincian<span class="sr-only"> publikasi ${published}</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>`
+                : '';
+            const detail = prices.length
+                ? `<tr class="history-detail-row" id="${detailId}" hidden><td colspan="6"><p class="history-detail-title">Harga beli per pecahan</p><ul class="history-denominations">${prices.map(price => `<li><span>${escapeHtml(formatWeight(price.weightGrams))}</span><strong>${escapeHtml(formatMoney(price.sellPrice))}</strong></li>`).join('')}</ul></td></tr>`
+                : '';
+            return `<tr>
+                <td data-label="Publikasi">${published}</td>
+                <td data-label="Harga beli 1 gram">${escapeHtml(formatMoney(sell))}</td>
+                <td data-label="Perubahan">${change}</td>
+                <td data-label="Buyback 1 gram">${escapeHtml(formatMoney(buybackPrice(quote)))}</td>
+                <td data-label="Diambil">${escapeHtml(formatDateTime(run.lastFetchedAt))}${run.count > 1 ? `<small>terakhir dari ${run.count} pengambilan</small>` : ''}</td>
+                <td data-label="Rincian">${toggle}</td>
+            </tr>${detail}`;
         }
 
         renderHistory(data) {
@@ -994,46 +1129,34 @@
             this.historyPage = page;
             const totalLabel = this.el('historyTotal');
             if (totalLabel) totalLabel.textContent = `${total.toLocaleString('id-ID')} data`;
-            const error = this.el('historyError');
-            if (error) error.hidden = true;
+            this.setHistoryProblem('log');
             const body = this.el('historyBody');
             if (body) {
+                body.setAttribute('aria-busy', 'false');
                 body.innerHTML = content.length
-                    ? content.map((item, index) => this.historyRow(item, index)).join('')
-                    : this.emptyTableRow(6, `Riwayat ${BRAND_NAMES[this.selectedBrand]} akan muncul setelah data pertama tersimpan.`);
+                    ? content.map(item => this.historyRow(item)).join('')
+                    : this.emptyTableRow(4, 'Belum ada pengambilan yang tersimpan.');
             }
             this.renderPagination(page, totalPages, total);
         }
 
-        historyRow(item, index = 0) {
+        historyRow(item) {
             const quote = item?.quote || {};
-            const prices = Array.isArray(quote.prices) ? quote.prices : [];
-            const status = item?.fallback ? ['Salinan terakhir', 'warning'] : ['Tersimpan', 'success'];
-            const detailId = `historyDetail${index}`;
-            const fetchedAt = escapeHtml(formatDateTime(item?.fetchedAt));
-            const toggle = prices.length
-                ? `<button class="detail-toggle" type="button" aria-expanded="false" aria-controls="${detailId}">Rincian<span class="sr-only"> ${fetchedAt}</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>`
-                : '<span class="muted-cell">—</span>';
-            const detailRow = prices.length
-                ? `<tr class="history-detail-row" id="${detailId}" hidden><td colspan="6"><ul class="history-denominations">${prices.map(price => `<li><span>${escapeHtml(formatWeight(price.weightGrams))}</span><strong>${escapeHtml(formatMoney(price.sellPrice))}</strong></li>`).join('')}</ul></td></tr>`
-                : '';
             return `<tr>
-                <td data-label="Diambil">${fetchedAt}</td>
-                <td data-label="Publikasi harga">${escapeHtml(formatDate(quote.sellPublishedDate))}</td>
-                <td data-label="Harga beli pelanggan 1 g">${escapeHtml(formatMoney(retailPrice(quote)))}</td>
-                <td data-label="Buyback 1 g">${escapeHtml(formatMoney(buybackPrice(quote)))}</td>
-                <td data-label="Status"><span class="status-badge ${status[1]}">${status[0]}</span></td>
-                <td data-label="Rincian">${toggle}</td>
-            </tr>${detailRow}`;
+                <td data-label="Diambil">${escapeHtml(formatDateTime(item?.fetchedAt))}</td>
+                <td data-label="Publikasi">${escapeHtml(formatDate(quote.sellPublishedDate))}</td>
+                <td data-label="Harga beli 1 gram">${escapeHtml(formatMoney(retailPrice(quote)))}</td>
+                <td data-label="Buyback 1 gram">${escapeHtml(formatMoney(buybackPrice(quote)))}</td>
+            </tr>`;
         }
 
         renderHistoryError(message) {
-            const error = this.el('historyError');
-            const text = this.el('historyErrorText');
-            if (error) error.hidden = false;
-            if (text) text.textContent = message || 'Riwayat belum dapat dimuat.';
+            this.setHistoryProblem('log', message || 'Riwayat belum dapat dimuat.');
             const body = this.el('historyBody');
-            if (body) body.innerHTML = this.emptyTableRow(6, 'Riwayat belum dapat ditampilkan. Data terbaru di atas tetap dapat digunakan.');
+            if (body) {
+                body.setAttribute('aria-busy', 'false');
+                body.innerHTML = this.emptyTableRow(4, 'Log pengambilan belum dapat ditampilkan.');
+            }
             this.renderPagination(0, 0, 0);
         }
 
@@ -1044,8 +1167,10 @@
             const label = this.el('historyPageLabel');
             if (!pagination) return;
             pagination.hidden = total === 0;
+            const focused = [previous, next].includes(this.document.activeElement) ? this.document.activeElement : null;
             if (previous) previous.disabled = page <= 0;
             if (next) next.disabled = totalPages <= 0 || page >= totalPages - 1;
+            if (focused?.disabled) (focused === next ? previous : next)?.focus?.();
             if (label) label.textContent = totalPages > 0 ? `Halaman ${page + 1} dari ${totalPages}` : 'Halaman 1';
         }
 
@@ -1060,10 +1185,7 @@
             this.activeHistoryController = controller;
             this.selectedControllers.push(controller);
             this.loadHistory({ version: this.selectionVersion, page: nextPage, signal: controller.signal })
-                .catch(error => {
-                    if (error.name !== 'AbortError') return null;
-                    return null;
-                });
+                .catch(() => null);
         }
 
         clearChart(description, busy = false, rangeLabel = 'Belum ada data') {
@@ -1096,79 +1218,91 @@
             if (desc) desc.textContent = description;
         }
 
+        /**
+         * Satu titik per publikasi dengan jarak sama. Jika titik diletakkan menurut waktu pengambilan,
+         * beberapa pengambilan sehari saling menumpuk dan jeda panjang menghabiskan lebar grafik.
+         */
         renderChart(content) {
-            const readValue = this.chartMetric === 'buyback' ? buybackPrice : retailPrice;
-            const points = content
-                .map(item => ({
-                    value: readValue(item?.quote),
-                    time: new Date(item?.fetchedAt).getTime(),
-                    date: item?.fetchedAt,
-                    label: formatDateTime(item?.fetchedAt)
-                }))
-                .filter(point => Number.isFinite(point.value) && Number.isFinite(point.time))
-                .reverse();
+            const metric = this.chartMetric;
+            const readValue = metric === 'buyback' ? buybackPrice : retailPrice;
+            const points = publicationRuns(content, quote => {
+                const value = readValue(quote);
+                return value === null ? null : `${publishedDate(quote, metric)}|${value}`;
+            }).map(run => ({
+                value: readValue(run.quote),
+                published: publishedDate(run.quote, metric),
+                from: new Date(run.firstFetchedAt).getTime(),
+                to: new Date(run.lastFetchedAt).getTime(),
+                fetched: `diambil ${formatDateTime(run.lastFetchedAt)}${run.count > 1 ? `, terakhir dari ${run.count} pengambilan` : ''}`
+            })).reverse();
             if (points.length < 2) {
                 this.clearChart(points.length
-                    ? 'Baru ada satu data tersimpan. Tren muncul setelah pengambilan berikutnya.'
-                    : 'Belum ada riwayat harga untuk ditampilkan.', false, points.length ? '1 data tersimpan' : 'Belum ada data');
+                    ? 'Baru ada satu data tersimpan. Tren muncul setelah publikasi berikutnya.'
+                    : 'Belum ada riwayat harga untuk ditampilkan.', false, points.length ? '1 publikasi tersimpan' : 'Belum ada data');
                 return;
             }
 
             const plot = this.el('chartPlot');
-            const width = Math.max(260, plot?.clientWidth || 760);
+            const width = plot?.clientWidth || 760;
             const height = plot?.clientHeight || 270;
-            const pad = { top: 16, right: 18, bottom: 28, left: 66 };
+            const pad = { top: 24, right: 22, bottom: 30, left: 62 };
             const values = points.map(point => point.value);
             const rawMin = Math.min(...values);
             const rawMax = Math.max(...values);
             const scale = niceScale(rawMin, rawMax);
-            const plotWidth = width - pad.left - pad.right;
+            const spacing = (width - pad.left - pad.right) / (points.length - 1);
             const bottom = height - pad.bottom;
-            const start = points[0].time;
-            const duration = points[points.length - 1].time - start || 1;
-            points.forEach(point => {
-                point.x = pad.left + ((point.time - start) / duration) * plotWidth;
-                point.y = pad.top + ((scale.max - point.value) / (scale.max - scale.min)) * (bottom - pad.top);
+            const toY = value => pad.top + ((scale.max - value) / (scale.max - scale.min)) * (bottom - pad.top);
+            points.forEach((point, index) => {
+                point.x = pad.left + index * spacing;
+                point.y = toY(point.value);
             });
+            const first = points[0];
             const last = points[points.length - 1];
             const linePath = points.map((point, index) => `${index ? 'L' : 'M'} ${point.x.toFixed(2)} ${point.y.toFixed(2)}`).join(' ');
-            // Ruas dengan jeda panjang digambar putus-putus agar tidak terlihat seperti data harian.
             let solidPath = '';
             let gapPath = '';
+            const gapLabels = [];
             points.slice(1).forEach((point, index) => {
                 const previous = points[index];
                 const segment = `M ${previous.x.toFixed(2)} ${previous.y.toFixed(2)} L ${point.x.toFixed(2)} ${point.y.toFixed(2)} `;
-                if (point.time - previous.time > CHART_GAP_MS) gapPath += segment;
-                else solidPath += segment;
+                const gap = point.from - previous.to;
+                if (!(gap > CHART_GAP_MS)) {
+                    solidPath += segment;
+                    return;
+                }
+                gapPath += segment;
+                const days = Math.round(gap / 86400000);
+                gapLabels.push(`<text class="chart-gap-label" text-anchor="middle" x="${((previous.x + point.x) / 2).toFixed(1)}" y="${(Math.min(previous.y, point.y) - 11).toFixed(1)}">${days} hari${spacing >= 130 ? ' tanpa data' : ''}</text>`);
             });
-            const step = scale.ticks.length > 1 ? scale.ticks[1] - scale.ticks[0] : 0;
 
             const grid = this.el('chartGrid');
             if (grid) {
+                const step = scale.ticks.length > 1 ? scale.ticks[1] - scale.ticks[0] : 0;
                 const rows = scale.ticks.map(tick => {
-                    const y = pad.top + ((scale.max - tick) / (scale.max - scale.min)) * (bottom - pad.top);
+                    const y = toY(tick);
                     return `<line class="chart-grid-line" x1="${pad.left}" y1="${y.toFixed(1)}" x2="${width - pad.right}" y2="${y.toFixed(1)}"></line>
                         <text class="chart-grid-label" text-anchor="end" x="${pad.left - 10}" y="${(y + 4).toFixed(1)}">${escapeHtml(formatAxisValue(tick, step))}</text>`;
                 });
-                // Label tanggal berjarak sama menurut waktu; tanggal yang berulang dilewati.
-                const steps = Math.max(1, Math.min(6, Math.floor(plotWidth / 110)));
-                let previousLabel = '';
-                const dates = Array.from({ length: steps + 1 }, (_, index) => {
-                    const label = formatShortDate(start + (index / steps) * duration);
-                    if (label === previousLabel) return '';
-                    previousLabel = label;
-                    const anchor = index === 0 ? 'start' : index === steps ? 'end' : 'middle';
-                    return `<text class="chart-grid-label" text-anchor="${anchor}" x="${(pad.left + (index / steps) * plotWidth).toFixed(1)}" y="${height - 6}">${escapeHtml(label)}</text>`;
+                // Tanggal ditulis dari yang terbaru supaya label terakhir selalu ada; yang berulang atau terlalu rapat dilewati.
+                let nextX = Infinity;
+                let nextLabel = '';
+                const dates = points.slice().reverse().map(point => {
+                    const label = formatAxisDate(point.published);
+                    if (label === nextLabel || nextX - point.x < 54) return '';
+                    nextX = point.x;
+                    nextLabel = label;
+                    return `<text class="chart-grid-label" text-anchor="middle" x="${point.x.toFixed(1)}" y="${height - 6}">${escapeHtml(label)}</text>`;
                 });
-                grid.innerHTML = rows.concat(dates).join('');
+                grid.innerHTML = rows.concat(dates, gapLabels).join('');
             }
             this.el('trendChart')?.setAttribute('viewBox', `0 0 ${width} ${height}`);
-            this.el('chartArea')?.setAttribute('d', `${linePath} L ${last.x.toFixed(2)} ${bottom} L ${points[0].x.toFixed(2)} ${bottom} Z`);
+            this.el('chartArea')?.setAttribute('d', `${linePath} L ${last.x.toFixed(2)} ${bottom} L ${first.x.toFixed(2)} ${bottom} Z`);
             this.el('chartLine')?.setAttribute('d', solidPath.trim());
             this.el('chartGapLine')?.setAttribute('d', gapPath.trim());
             const dots = this.el('chartDots');
             if (dots) {
-                dots.innerHTML = points.length <= 60
+                dots.innerHTML = spacing >= 14
                     ? points.map(point => `<circle class="chart-dot" cx="${point.x.toFixed(2)}" cy="${point.y.toFixed(2)}" r="4"></circle>`).join('')
                     : '';
             }
@@ -1179,9 +1313,9 @@
             const empty = this.el('chartEmpty');
             if (empty) empty.hidden = true;
             const range = this.el('chartRange');
-            if (range) range.textContent = `${points.length} pengambilan terakhir, ${formatMoney(rawMin)} sampai ${formatMoney(rawMax)}`;
+            if (range) range.textContent = `${points.length} publikasi terakhir, ${formatMoney(rawMin)} sampai ${formatMoney(rawMax)}`;
             const desc = this.el('trendChartDescription');
-            if (desc) desc.textContent = `${CHART_METRICS[this.chartMetric]}: ${points.length} titik riwayat, dari ${formatMoney(points[0].value)} hingga ${formatMoney(last.value)}.`;
+            if (desc) desc.textContent = `${CHART_METRICS[metric]}: ${points.length} publikasi, dari ${formatMoney(first.value)} pada ${formatDate(first.published)} hingga ${formatMoney(last.value)} pada ${formatDate(last.published)}.`;
             const chart = this.el('chartShell');
             if (chart) chart.setAttribute('aria-busy', 'false');
         }
@@ -1196,7 +1330,8 @@
             const tooltip = this.el('chartTooltip');
             if (!tooltip) return;
             this.el('chartTooltipValue').textContent = formatMoney(point.value);
-            this.el('chartTooltipLabel').textContent = point.label;
+            this.el('chartTooltipLabel').textContent = `Publikasi ${formatDate(point.published)}`;
+            this.el('chartTooltipMeta').textContent = point.fetched;
             tooltip.hidden = false;
             // Tooltip di atas titik (atau di bawahnya bila tidak muat), tidak pernah keluar dari area grafik.
             const boxWidth = tooltip.offsetWidth;
@@ -1218,12 +1353,9 @@
         }
 
         /** Menampilkan snapshot yang baru disimpan beserta riwayat dan grafiknya. */
-        async showSaved(brand, data) {
-            this.renderLatest(data);
-            this.renderSourceStatus(brand, data);
-            this.renderComparison();
+        async showSaved(data) {
+            this.renderLatest(data, { announce: false });
             this.historyPage = 0;
-            this.setHistoryLoading();
             await Promise.all([
                 this.loadHistory({ version: this.selectionVersion }).catch(() => null),
                 this.loadTrend({ version: this.selectionVersion })
@@ -1231,16 +1363,14 @@
         }
 
         async refreshSelected() {
+            if (this.refreshing) return;
+            this.refreshing = true;
             const button = this.el('refreshButton');
-            const label = button?.querySelector('span');
-            const idleLabel = label?.textContent || 'Perbarui harga';
+            const idleLabel = button?.querySelector('span')?.textContent || 'Perbarui harga';
             const brand = this.selectedBrand;
             const version = this.selectionVersion;
-            if (button) {
-                button.disabled = true;
-                button.classList.add('refreshing');
-            }
-            if (label) label.textContent = 'Memperbarui…';
+            button?.classList.add('refreshing');
+            this.setBusy(button, true, 'Memperbarui…');
             try {
                 const data = await this.requestJson(`${this.refreshEndpoint}?brand=${encodeURIComponent(brand)}`, {
                     method: 'POST',
@@ -1252,28 +1382,33 @@
                 });
                 if (!data?.quote) throw new Error('Respons sinkronisasi tidak lengkap.');
                 this.latestByBrand[brand] = data;
-                if (brand === this.selectedBrand) {
-                    await this.showSaved(brand, data);
-                }
+                this.receivedAt[brand] = Date.now();
+                // Kartu dan perbandingan ikut diperbarui walau pengguna sudah pindah ke sumber lain.
+                this.renderSourceStatus(brand, data);
+                this.renderComparison();
+                if (brand === this.selectedBrand) await this.showSaved(data);
+                BRANDS.filter(other => other !== brand && other !== this.selectedBrand)
+                    .forEach(other => this.loadInBackground(other, { force: true }));
                 if (data.fallback) {
                     this.showToast(`Sumber ${BRAND_NAMES[brand]} belum dapat dihubungi. Salinan terakhir tetap ditampilkan.`, 'warning');
-                    this.announce('Sinkronisasi belum menghasilkan data baru; salinan terakhir tetap ditampilkan.');
                 } else {
-                    this.showToast(`Data ${BRAND_NAMES[brand]} berhasil disinkronkan.`);
+                    this.showToast(`Harga ${BRAND_NAMES[brand]} berhasil diperbarui.`);
                 }
             } catch (error) {
+                if (error.status === 401 || error.status === 403) {
+                    // Sumbernya belum dihubungi, jadi jangan ditandai bermasalah.
+                    this.renderSessionExpired();
+                    return;
+                }
                 if (brand === this.selectedBrand && version === this.selectionVersion) {
                     this.renderSourceError(brand, error.message);
                     this.renderComparison();
                 }
-                this.showToast(error.message || 'Sinkronisasi data gagal.', 'error');
-                this.announce('Sinkronisasi data gagal.');
+                this.showToast(error.message || 'Pembaruan harga gagal.', 'error');
             } finally {
-                if (button) {
-                    button.disabled = false;
-                    button.classList.remove('refreshing');
-                }
-                if (label) label.textContent = idleLabel;
+                button?.classList.remove('refreshing');
+                this.setBusy(button, false, idleLabel);
+                this.refreshing = false;
             }
         }
 
@@ -1310,7 +1445,6 @@
             if (!region) return;
             const toast = this.document.createElement('div');
             toast.className = `toast ${type}`;
-            toast.setAttribute('role', type === 'error' ? 'alert' : 'status');
             toast.textContent = message;
             region.appendChild(toast);
             const remove = () => toast.remove();
@@ -1340,6 +1474,7 @@
         priceSpread,
         priceChange,
         niceScale,
+        publicationRuns,
         formatAxisValue,
         buildCsv,
         buildExcel,

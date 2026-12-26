@@ -129,6 +129,9 @@ public class OfficialGoldPriceService {
         if (page < 0 || size < 1 || size > 100) {
             throw new IllegalArgumentException("page minimal 0; size harus antara 1 dan 100.");
         }
+        if ((long) page * size > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("page terlalu besar.");
+        }
         return repository.findByBrandOrderByFetchedAtDescIdDesc(brand, PageRequest.of(page, size))
                 .map(snapshot -> response(snapshot, brand, true, false));
     }

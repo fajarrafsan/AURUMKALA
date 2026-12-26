@@ -20,6 +20,7 @@ import org.springframework.web.cors.CorsConfigurationSource;
 
 import id.aurumkala.controller.goldprice.JewelryPushController;
 import id.aurumkala.security.CustomAccessDeniedHandler;
+import jakarta.servlet.DispatcherType;
 
 @Configuration
 public class SecurityConfig {
@@ -45,6 +46,8 @@ public class SecurityConfig {
                 .cors(cors -> cors.configurationSource(corsConfigurationSource))
                 .csrf(csrf -> csrf.ignoringRequestMatchers(registerPush, removePush))
                 .authorizeHttpRequests(auth -> auth
+                        // Tanpa ini, galat API publik dialihkan ke halaman login alih-alih dijawab JSON.
+                        .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers(
                                 "/", "/auth/login", "/css/**", "/js/**", "/images/**",
                                 "/favicon.ico", "/favicon.svg", "/apple-touch-icon.png",

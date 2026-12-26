@@ -50,12 +50,17 @@ API publik memang akan dipakai oleh frontend dari domain lain.
 Rincian endpoint, arti harga, cache, dan jadwal tersedia di
 [`docs/gold-price-api.md`](docs/gold-price-api.md).
 
+Dashboard menampilkan harga Antam di Galeri 24 dan UBS berdampingan. Pilih salah
+satu kartu untuk membuka grafik, harga per pecahan, dan riwayatnya. Riwayat dan
+grafik menggabungkan pengambilan yang isinya sama menjadi satu publikasi; setiap
+pengambilan tetap dapat dilihat di **Log pengambilan**.
+
 Di menu **Perhiasan**, pilih kadar dan masukkan berat dalam gram untuk
 menghitung estimasi buyback. Simpan target rupiah per gram untuk mengetahui
 kapan publikasi berikutnya mencapai target. Target tersimpan di browser ini.
-Dashboard memeriksa target saat terbuka dan saat dibuka kembali. Jika browser
-mendukung notifikasi dan Anda memberi izin, pemberitahuan juga muncul di
-perangkat saat dashboard memeriksa target.
+Dashboard memeriksa target selama halamannya terbuka, juga saat Anda berpindah ke
+tab lain. Jika browser mendukung notifikasi dan Anda memberi izin, pemberitahuan
+juga muncul di perangkat.
 
 ## Hosting dev di Render
 

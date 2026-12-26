@@ -3,7 +3,10 @@ package id.aurumkala.service.goldprice;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -25,6 +28,7 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class JewelryBuybackService {
     private static final int PUBLICATION_PAGE_SIZE = 100;
+    private static final ZoneId PUBLISHER_ZONE = ZoneId.of("Asia/Jakarta");
     private final OfficialGoldPageClient pages;
     private final OfficialGoldParser parser;
     private final JewelryBuybackSnapshotRepository repository;
@@ -32,9 +36,8 @@ public class JewelryBuybackService {
     private final Clock clock;
     private final Duration cacheTtl;
     private final Duration failureCooldown;
-    private Snapshot lastSnapshot;
-    private Instant refreshAt = Instant.MIN;
-    private Instant retryAt = Instant.MIN;
+    private final ReentrantLock refreshLock = new ReentrantLock();
+    private volatile State state = new State(null, Instant.MIN, Instant.MIN);
 
     @Autowired
     public JewelryBuybackService(OfficialGoldPageClient pages, OfficialGoldParser parser,
@@ -57,33 +60,48 @@ public class JewelryBuybackService {
         this.failureCooldown = failureCooldown;
     }
 
-    public synchronized JewelryBuybackResponse latest() {
-        Instant now = clock.instant();
-        if (now.isBefore(refreshAt)) {
-            return response(true, false, null);
+    public JewelryBuybackResponse latest() {
+        State current = state;
+        if (current.isSettled(clock.instant())) return stored(current);
+        // Selama satu permintaan membaca sumber, permintaan lain memakai harga yang sudah ada.
+        if (current.snapshot() == null) {
+            refreshLock.lock();
+        } else if (!refreshLock.tryLock()) {
+            return stored(current);
         }
-        if (now.isBefore(retryAt)) return fallback();
+        try {
+            current = state;
+            return current.isSettled(clock.instant()) ? stored(current) : refresh(current.snapshot());
+        } finally {
+            refreshLock.unlock();
+        }
+    }
 
-        if (lastSnapshot == null) {
-            lastSnapshot = repository.findFirstByOrderByIdDesc().map(this::read).orElse(null);
-        }
+    private JewelryBuybackResponse refresh(Snapshot known) {
+        Snapshot previous = known != null ? known
+                : repository.findFirstByOrderByIdDesc().map(this::read).orElse(null);
         try {
             var quote = parser.jakartaSignature(pages.get(OfficialGoldPageClient.JAKARTA_SIGNATURE));
             var fetchedAt = clock.instant();
-            if (lastSnapshot != null && quote.publishedDate().isBefore(lastSnapshot.quote().publishedDate())) {
+            // Selisih satu hari ditoleransi; tanggal yang lebih jauh berarti sumber salah tulis.
+            var latestPlausibleDate = LocalDate.ofInstant(fetchedAt, PUBLISHER_ZONE).plusDays(1);
+            if (quote.publishedDate().isAfter(latestPlausibleDate)) {
+                throw new GoldPriceUnavailableException("Tanggal publikasi berada di masa depan.");
+            }
+            if (previous != null && quote.publishedDate().isBefore(previous.quote().publishedDate())
+                    && !previous.quote().publishedDate().isAfter(latestPlausibleDate)) {
                 throw new GoldPriceUnavailableException("Tanggal publikasi lebih lama dari harga yang tersimpan.");
             }
-            long id = lastSnapshot != null && samePublication(quote, lastSnapshot.quote())
-                    ? lastSnapshot.id()
+            long id = previous != null && samePublication(quote, previous.quote())
+                    ? previous.id()
                     : store(quote, fetchedAt);
-            lastSnapshot = new Snapshot(id, quote, fetchedAt);
-            refreshAt = fetchedAt.plus(cacheTtl);
-            retryAt = Instant.MIN;
-            return response(false, false, null);
+            var fresh = new Snapshot(id, quote, fetchedAt);
+            state = new State(fresh, fetchedAt.plus(cacheTtl), Instant.MIN);
+            return response(fresh, false, false, null);
         } catch (GoldPriceUnavailableException ex) {
             log.warn("Harga buyback perhiasan Jakarta Signature gagal diambil: {}", ex.getMessage());
-            retryAt = clock.instant().plus(failureCooldown);
-            return fallback();
+            state = new State(previous, Instant.MIN, clock.instant().plus(failureCooldown));
+            return stored(state);
         }
     }
 
@@ -120,18 +138,31 @@ public class JewelryBuybackService {
         }
     }
 
-    private JewelryBuybackResponse fallback() {
-        if (lastSnapshot == null) {
+    /** Harga yang sudah ada; ditandai fallback selama percobaan terakhir ke sumber gagal. */
+    private static JewelryBuybackResponse stored(State state) {
+        if (state.snapshot() == null) {
             throw new GoldPriceUnavailableException("Harga buyback perhiasan Jakarta Signature belum tersedia.");
         }
-        return response(true, true,
-                "Jakarta Signature belum dapat diperbarui. Harga berasal dari pengambilan terakhir.");
+        return state.lastAttemptFailed()
+                ? response(state.snapshot(), true, true,
+                        "Jakarta Signature belum dapat diperbarui. Harga berasal dari pengambilan terakhir.")
+                : response(state.snapshot(), true, false, null);
     }
 
-    private JewelryBuybackResponse response(boolean cached, boolean fallback, String warning) {
-        return new JewelryBuybackResponse(lastSnapshot.quote(), lastSnapshot.id(), lastSnapshot.fetchedAt(),
+    private static JewelryBuybackResponse response(Snapshot snapshot, boolean cached, boolean fallback, String warning) {
+        return new JewelryBuybackResponse(snapshot.quote(), snapshot.id(), snapshot.fetchedAt(),
                 cached, fallback, warning);
     }
 
     private record Snapshot(long id, JewelryBuybackQuote quote, Instant fetchedAt) { }
+
+    private record State(Snapshot snapshot, Instant refreshAt, Instant retryAt) {
+        boolean isSettled(Instant now) {
+            return now.isBefore(refreshAt) || now.isBefore(retryAt);
+        }
+
+        boolean lastAttemptFailed() {
+            return retryAt.isAfter(Instant.MIN);
+        }
+    }
 }

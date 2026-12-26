@@ -6,7 +6,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -39,6 +41,10 @@ public class JewelryPushService {
     private static final Duration FIRST_RECEIPT_DELAY = Duration.ofMinutes(15);
     private static final Duration RECEIPT_RETRY_DELAY = Duration.ofMinutes(5);
     private static final int MAX_ATTEMPTS = 8;
+    private static final int DEVICE_BATCH_SIZE = 20;
+    private static final Duration RUN_BUDGET = Duration.ofSeconds(15);
+    private static final Locale INDONESIAN = Locale.forLanguageTag("id-ID");
+    private static final DateTimeFormatter MESSAGE_DATE = DateTimeFormatter.ofPattern("d MMM uuuu", INDONESIAN);
 
     private final JewelryPushDeviceRepository devices;
     private final JewelryBuybackService buyback;
@@ -75,6 +81,7 @@ public class JewelryPushService {
 
         String token = subscription.expoPushToken();
         var device = devices.lockById(deviceId).orElseGet(() -> new JewelryPushDevice(deviceId, token));
+        devices.deleteOtherRegistrations(token, deviceId);
         boolean tokenChanged = !device.getExpoToken().equals(token);
         var previous = readTargets(device).stream().collect(Collectors.toMap(Watch::karat, watch -> watch));
         var targets = new ArrayList<Watch>();
@@ -104,14 +111,23 @@ public class JewelryPushService {
     }
 
     public void checkRegisteredDevices() {
-        var due = devices.findDueIds(clock.instant(), PageRequest.of(0, 20));
-        for (String id : due) {
-            if (Thread.currentThread().isInterrupted()) return;
-            try {
-                // Target dan receipt diperbarui bersama. Kunci hanya mencakup satu instalasi.
-                transactions.executeWithoutResult(status -> devices.lockById(id).ifPresent(this::checkDevice));
-            } catch (RuntimeException ex) {
-                log.warn("Pemeriksaan push buyback tertunda ({})", ex.getClass().getSimpleName());
+        Instant now = clock.instant();
+        long deadline = System.nanoTime() + RUN_BUDGET.toNanos();
+        var failed = new HashSet<String>();
+        while (true) {
+            // Perangkat yang gagal tetap jatuh tempo; halamannya diperlebar agar tidak menutup antrean.
+            var due = devices.findDueIds(now, PageRequest.of(0, DEVICE_BATCH_SIZE + failed.size())).stream()
+                    .filter(id -> !failed.contains(id)).toList();
+            if (due.isEmpty()) return;
+            for (String id : due) {
+                if (Thread.currentThread().isInterrupted() || System.nanoTime() >= deadline) return;
+                try {
+                    // Target dan receipt diperbarui bersama. Kunci hanya mencakup satu instalasi.
+                    transactions.executeWithoutResult(status -> devices.lockById(id).ifPresent(this::checkDevice));
+                } catch (RuntimeException ex) {
+                    failed.add(id);
+                    log.warn("Pemeriksaan push buyback tertunda ({})", ex.getClass().getSimpleName());
+                }
             }
         }
     }
@@ -231,10 +247,12 @@ public class JewelryPushService {
     }
 
     private static ExpoPushClient.Message message(String token, Watch watch) {
-        String amount = NumberFormat.getIntegerInstance(Locale.forLanguageTag("id-ID")).format(watch.delivery().price());
+        String amount = NumberFormat.getIntegerInstance(INDONESIAN).format(watch.delivery().price());
         String tag = "buyback-" + watch.armId();
         return new ExpoPushClient.Message(token, "Target buyback " + watch.karat() + " tercapai",
-                "Rp" + amount + " per gram di Jakarta Signature", ExpoPushClient.CHANNEL_ID, "high", "default", 86_400,
+                "Rp" + amount + " per gram di Jakarta Signature, publikasi "
+                        + watch.delivery().publishedDate().format(MESSAGE_DATE),
+                ExpoPushClient.CHANNEL_ID, "high", "default", 86_400,
                 tag, tag, Map.of("type", "jewelry-buyback-target", "karat", watch.karat(),
                         "publicationId", Long.toString(watch.afterId()), "publishedDate", watch.delivery().publishedDate().toString()));
     }
